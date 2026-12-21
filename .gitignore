@@ -1,0 +1,16 @@
+# Build outputs
+/subclean
+/dist/
+*.exe
+*.test
+*.out
+coverage.*
+
+# Local tooling / agent scratch
+.amp/
+.tmp*
+
+# OS / editor noise
+.DS_Store
+.idea/
+.vscode/

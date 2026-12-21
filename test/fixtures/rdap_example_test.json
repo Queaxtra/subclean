@@ -1,0 +1,24 @@
+{
+  "rdapConformance": ["rdapLevel0", "cidr0", "ipv6"],
+  "objectClassName": "domain",
+  "handle": "TEST-EXAMPLE",
+  "ldhName": "example.test",
+  "status": ["client transfer prohibited"],
+  "events": [
+    {"eventAction": "registration", "eventDate": "2020-01-15T00:00:00Z"},
+    {"eventAction": "expiration", "eventDate": "2027-01-15T00:00:00Z"},
+    {"eventAction": "last changed", "eventDate": "2026-01-01T12:30:00Z"}
+  ],
+  "entities": [
+    {
+      "objectClassName": "entity",
+      "roles": ["registrar"],
+      "vcardArray": ["vcard", [
+        ["version", {}, "text", "4.0"],
+        ["fn", {}, "text", "Example Registrar, Inc."],
+        ["email", {}, "text", "abuse@registrar.example"]
+      ]]
+    }
+  ],
+  "secureDNS": {"delegationSigned": true}
+}

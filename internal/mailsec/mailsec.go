@@ -1,0 +1,293 @@
+// Package mailsec validates the email authentication posture of a domain:
+// SPF syntax and qualifiers, DMARC policy strength, and DKIM key records.
+package mailsec
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"strings"
+
+	"github.com/queaxtra/subclean/internal/domainname"
+	"github.com/queaxtra/subclean/internal/finding"
+	"github.com/queaxtra/subclean/internal/resolver"
+)
+
+// Checker evaluates SPF, DMARC and DKIM for a domain.
+type Checker struct {
+	Resolver  resolver.Resolver
+	Selectors []string // nil selects DefaultSelectors
+	Logger    *slog.Logger
+}
+
+// Result is the combined email authentication result for one domain.
+type Result struct {
+	Domain   string            `json:"domain"`
+	SPF      *SPF              `json:"spf,omitempty"`
+	DMARC    *DMARC            `json:"dmarc,omitempty"`
+	DKIM     *DKIM             `json:"dkim,omitempty"`
+	Findings []finding.Finding `json:"findings,omitempty"`
+}
+
+func (c *Checker) log() *slog.Logger {
+	if c.Logger != nil {
+		return c.Logger
+	}
+	return slog.New(slog.DiscardHandler)
+}
+
+// Check inspects SPF, DMARC and DKIM. When domain is a subdomain and publishes
+// no records of its own, the organizational base domain is evaluated instead
+// (DMARC inherits through sp=/p= per RFC 7489; SPF and DKIM are reported with
+// their source domain so the inheritance is explicit).
+// A non-nil error is returned alongside the partial Result when a required
+// lookup could not be completed.
+func (c *Checker) Check(ctx context.Context, domain string) (*Result, error) {
+	if c.Resolver == nil {
+		return nil, fmt.Errorf("mailsec: resolver is required")
+	}
+	domain = strings.TrimSuffix(strings.ToLower(strings.TrimSpace(domain)), ".")
+	base := domainname.BaseDomain(domain)
+	res := &Result{Domain: domain}
+	var errs []error
+
+	// SPF lives in the apex TXT records.
+	records, source, err := c.txtWithFallback(ctx, domain, base, func(r []string) bool { return len(spfRecords(r)) > 0 })
+	if err != nil {
+		errs = append(errs, fmt.Errorf("mailsec: SPF lookup: %w", err))
+	} else {
+		spf, findings := evaluateSPF(records)
+		spf.SourceDomain = source
+		res.SPF = spf
+		res.Findings = append(res.Findings, findings...)
+	}
+
+	// DMARC lives in _dmarc.<domain> and falls back to _dmarc.<base> for
+	// subdomains, where the sp= tag (or p=) governs the subdomain.
+	dmarcHost := "_dmarc." + domain
+	dmarcFallback := "_dmarc." + base
+	records, source, err = c.txtWithFallback(ctx, dmarcHost, dmarcFallback, func(r []string) bool { return len(dmarcRecords(r)) > 0 })
+	if err != nil {
+		errs = append(errs, fmt.Errorf("mailsec: DMARC lookup: %w", err))
+	} else {
+		sourceDomain := strings.TrimPrefix(source, "_dmarc.")
+		inherited := sourceDomain != domain
+		dmarc, findings := evaluateDMARC(records, inherited)
+		dmarc.SourceDomain = sourceDomain
+		dmarc.Inherited = inherited
+		res.DMARC = dmarc
+		res.Findings = append(res.Findings, findings...)
+	}
+
+	// DKIM selectors are probed concurrently. A subdomain with no keys of its
+	// own falls back to the organizational domain's selectors.
+	dkimResult, findings, err := c.checkDKIM(ctx, domain)
+	if err == nil && len(dkimResult.Selectors) == 0 && dkimResult.Wildcard == nil && base != domain {
+		baseResult, baseFindings, baseErr := c.checkDKIM(ctx, base)
+		if baseErr == nil && (len(baseResult.Selectors) > 0 || baseResult.Wildcard != nil) {
+			dkimResult, findings, err = baseResult, baseFindings, nil
+		}
+	}
+	res.DKIM = dkimResult
+	res.Findings = append(res.Findings, findings...)
+	if err != nil {
+		errs = append(errs, err)
+	}
+
+	finding.Sort(res.Findings)
+	c.log().Debug("mailsec evaluated", "domain", domain, "findings", len(res.Findings))
+	if len(errs) > 0 {
+		return res, errors.Join(errs...)
+	}
+	return res, nil
+}
+
+// txtWithFallback looks up TXT records at host. When match rejects the result
+// (for example no SPF record) and fallback differs from host, it retries at
+// fallback and returns the domain the records came from.
+func (c *Checker) txtWithFallback(ctx context.Context, host, fallback string, match func([]string) bool) ([]string, string, error) {
+	records, err := c.Resolver.LookupTXT(ctx, host)
+	if err != nil && !resolver.IsNotFound(err) {
+		return nil, host, err
+	}
+	if match(records) || fallback == host {
+		return records, host, nil
+	}
+	fallbackRecords, err := c.Resolver.LookupTXT(ctx, fallback)
+	if err != nil && !resolver.IsNotFound(err) {
+		return nil, fallback, err
+	}
+	if match(fallbackRecords) {
+		return fallbackRecords, fallback, nil
+	}
+	// Neither host nor fallback has a matching record; keep the original
+	// (empty) answer so findings describe the scanned domain.
+	return records, host, nil
+}
+
+func spfRecords(records []string) []string {
+	var out []string
+	for _, record := range records {
+		fields := strings.Fields(record)
+		if len(fields) > 0 && strings.EqualFold(fields[0], "v=spf1") {
+			out = append(out, record)
+		}
+	}
+	return out
+}
+
+func evaluateSPF(records []string) (*SPF, []finding.Finding) {
+	var findings []finding.Finding
+	spfRecords := spfRecords(records)
+	switch len(spfRecords) {
+	case 0:
+		spf := &SPF{}
+		findings = append(findings, finding.Finding{
+			Code:     "mailsec.spf_missing",
+			Severity: finding.High,
+			Title:    "No SPF record: anyone can send mail claiming to be this domain",
+		})
+		return spf, findings
+	case 1:
+		spf := ParseSPF(spfRecords[0])
+		if spf.Lookups > maxSPFLookups {
+			findings = append(findings, finding.Finding{
+				Code:     "mailsec.spf_lookup_limit",
+				Severity: finding.High,
+				Title:    fmt.Sprintf("SPF exceeds the %d DNS-lookup limit (%d terms)", maxSPFLookups, spf.Lookups),
+				Detail:   strings.Join(spf.Issues, "; "),
+			})
+		} else if !spf.Valid {
+			findings = append(findings, finding.Finding{
+				Code:     "mailsec.spf_invalid",
+				Severity: finding.High,
+				Title:    "SPF record has syntax or semantic errors",
+				Detail:   strings.Join(spf.Issues, "; "),
+			})
+		}
+		if spf.All {
+			switch spf.AllQualifier {
+			case "+":
+				findings = append(findings, finding.Finding{
+					Code:     "mailsec.spf_allow_all",
+					Severity: finding.Critical,
+					Title:    "SPF ends with +all, authorizing every sender on the internet",
+					Detail:   spf.Record,
+				})
+			case "?":
+				findings = append(findings, finding.Finding{
+					Code:     "mailsec.spf_neutral_all",
+					Severity: finding.High,
+					Title:    "SPF ends with ?all (neutral), which makes no claim about unauthorized senders",
+					Detail:   spf.Record,
+				})
+			case "~":
+				findings = append(findings, finding.Finding{
+					Code:     "mailsec.spf_softfail",
+					Severity: finding.Low,
+					Title:    "SPF ends with ~all (softfail); -all is the strict setting",
+					Detail:   spf.Record,
+				})
+			}
+		} else if !spf.Redirect {
+			findings = append(findings, finding.Finding{
+				Code:     "mailsec.spf_no_all",
+				Severity: finding.Medium,
+				Title:    "SPF record has no 'all' mechanism and no redirect",
+				Detail:   spf.Record,
+			})
+		}
+		return &spf, findings
+	default:
+		spf := ParseSPF(spfRecords[0])
+		findings = append(findings, finding.Finding{
+			Code:     "mailsec.spf_multiple",
+			Severity: finding.High,
+			Title:    fmt.Sprintf("Multiple SPF records (%d) cause a PermError at receivers", len(spfRecords)),
+			Detail:   strings.Join(spfRecords, " | "),
+		})
+		return &spf, findings
+	}
+}
+
+func dmarcRecords(records []string) []string {
+	var out []string
+	for _, record := range records {
+		trimmed := strings.TrimSpace(record)
+		lower := strings.ToLower(trimmed)
+		if strings.HasPrefix(lower, "v=dmarc1") && (len(trimmed) == len("v=DMARC1") || strings.ContainsRune(" ;", rune(trimmed[len("v=DMARC1")]))) {
+			out = append(out, trimmed)
+		}
+	}
+	return out
+}
+
+func evaluateDMARC(records []string, inherited bool) (*DMARC, []finding.Finding) {
+	var findings []finding.Finding
+	dmarcRecords := dmarcRecords(records)
+	switch len(dmarcRecords) {
+	case 0:
+		dmarc := &DMARC{}
+		findings = append(findings, finding.Finding{
+			Code:     "mailsec.dmarc_missing",
+			Severity: finding.High,
+			Title:    "No DMARC record: receivers have no policy for unauthenticated mail",
+		})
+		return dmarc, findings
+	case 1:
+		dmarc := ParseDMARC(dmarcRecords[0])
+		if !dmarc.Valid {
+			findings = append(findings, finding.Finding{
+				Code:     "mailsec.dmarc_invalid",
+				Severity: finding.High,
+				Title:    "DMARC record is invalid and will be ignored by receivers",
+				Detail:   strings.Join(dmarc.Issues, "; "),
+			})
+			return &dmarc, findings
+		}
+		effective := dmarc.Policy
+		if inherited && dmarc.SubdomainPolicy != "" {
+			effective = dmarc.SubdomainPolicy
+		}
+		dmarc.EffectivePolicy = effective
+		switch effective {
+		case "none":
+			title := "DMARC policy p=none only monitors; spoofed mail is still delivered"
+			if inherited && dmarc.SubdomainPolicy == "none" {
+				title = "DMARC subdomain policy sp=none only monitors; spoofed subdomain mail is still delivered"
+			}
+			findings = append(findings, finding.Finding{
+				Code:     "mailsec.dmarc_none",
+				Severity: finding.High,
+				Title:    title,
+				Detail:   dmarc.Record,
+			})
+		}
+		if dmarc.Pct < 100 && effective != "none" {
+			findings = append(findings, finding.Finding{
+				Code:     "mailsec.dmarc_pct",
+				Severity: finding.Low,
+				Title:    fmt.Sprintf("DMARC pct=%d applies policy to only part of the mail", dmarc.Pct),
+				Detail:   dmarc.Record,
+			})
+		}
+		if len(dmarc.RUA) == 0 {
+			findings = append(findings, finding.Finding{
+				Code:     "mailsec.dmarc_no_rua",
+				Severity: finding.Info,
+				Title:    "DMARC record has no rua= aggregate reporting address",
+			})
+		}
+		return &dmarc, findings
+	default:
+		dmarc := ParseDMARC(dmarcRecords[0])
+		findings = append(findings, finding.Finding{
+			Code:     "mailsec.dmarc_multiple",
+			Severity: finding.High,
+			Title:    fmt.Sprintf("Multiple DMARC records (%d) cause receivers to ignore DMARC", len(dmarcRecords)),
+			Detail:   strings.Join(dmarcRecords, " | "),
+		})
+		return &dmarc, findings
+	}
+}

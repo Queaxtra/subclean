@@ -1,0 +1,9 @@
+Domain Name: EXAMPLE.TEST
+Registry Domain ID: TEST-0001
+Registrar WHOIS Server: whois.registrar.example
+Registrar: Example Registrar, Inc.
+Creation Date: 2020-01-15T00:00:00Z
+Registry Expiry Date: 2027-01-15T00:00:00Z
+Updated Date: 2026-01-01T12:30:00Z
+Domain Status: clientTransferProhibited https://icann.org/epp#clientTransferProhibited
+DNSSEC: signedDelegation

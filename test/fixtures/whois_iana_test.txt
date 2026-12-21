@@ -1,0 +1,7 @@
+% IANA WHOIS server
+domain:       TEST
+organisation: Example Test Registry
+status:       ACTIVE
+refer:        whois.nic.test
+
+whois:        whois.nic.test
