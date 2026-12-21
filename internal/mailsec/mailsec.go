@@ -38,9 +38,9 @@ func (c *Checker) log() *slog.Logger {
 }
 
 // Check inspects SPF, DMARC and DKIM. When domain is a subdomain and publishes
-// no records of its own, the organizational base domain is evaluated instead
-// (DMARC inherits through sp=/p= per RFC 7489; SPF and DKIM are reported with
-// their source domain so the inheritance is explicit).
+// no records of its own, DMARC policy discovery walks the parent chain (RFC
+// 9989) and applies the selected record's np/sp/p tags; SPF and DKIM fall back
+// to the organizational base domain and report their source domain explicitly.
 // A non-nil error is returned alongside the partial Result when a required
 // lookup could not be completed.
 func (c *Checker) Check(ctx context.Context, domain string) (*Result, error) {

@@ -138,7 +138,7 @@ func (a *App) runCommand(ctx context.Context, command string, args []string) int
 	fs.DurationVar(&expiryWarn, "expiry-warn", 720*time.Hour, "warn when a domain expires within this duration")
 	fs.BoolVar(&debug, "debug", false, "write structured debug logs to stderr")
 
-	if err := fs.Parse(args); err != nil {
+	if err := fs.Parse(reorderArgs(args)); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			a.printUsage(a.Stdout)
 			return ExitClean
@@ -213,6 +213,53 @@ func (a *App) runCommand(ctx context.Context, command string, args []string) int
 		return ExitError
 	}
 	return ExitClean
+}
+
+// valueFlags are the flags that consume a separate value argument; they must
+// stay paired with their value when arguments are reordered.
+var valueFlags = map[string]bool{
+	"f":           true,
+	"c":           true,
+	"timeout":     true,
+	"selectors":   true,
+	"expiry-warn": true,
+}
+
+// reorderArgs moves flag arguments ahead of positional target domains so
+// flags may appear after domains (for example "subclean example.com --json").
+// Everything after a "--" terminator stays positional, and a "--" separator
+// is kept before the positional block so dash-prefixed targets remain
+// positional.
+func reorderArgs(args []string) []string {
+	var flags, positional []string
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		if arg == "--" {
+			positional = append(positional, args[i+1:]...)
+			break
+		}
+		if len(arg) > 1 && arg[0] == '-' {
+			flags = append(flags, arg)
+			name := strings.TrimLeft(arg, "-")
+			if strings.Contains(name, "=") {
+				continue
+			}
+			if valueFlags[name] && i+1 < len(args) {
+				i++
+				flags = append(flags, args[i])
+			}
+			continue
+		}
+		positional = append(positional, arg)
+	}
+	if len(positional) == 0 {
+		return flags
+	}
+	out := make([]string, 0, len(flags)+1+len(positional))
+	out = append(out, flags...)
+	out = append(out, "--")
+	out = append(out, positional...)
+	return out
 }
 
 func parseSelectors(raw string) []string {

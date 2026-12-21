@@ -322,6 +322,65 @@ func TestCLISubcommands(t *testing.T) {
 	}
 }
 
+func TestCLIInterspersedFlags(t *testing.T) {
+	w := newTestWorld(t)
+	w.setupCleanDomain(t, "clean.test")
+	w.setupHostileDomain(t)
+
+	t.Run("json flag after domain", func(t *testing.T) {
+		app, stdout, stderr := newCLIApp(t, w, "", nil)
+		if code := app.Run(context.Background(), []string{"clean.test", "-json"}); code != 0 {
+			t.Fatalf("exit = %d, want 0 (stderr: %s)", code, stderr.String())
+		}
+		doc := decodeReport(t, stdout.String())
+		if len(doc.Results) != 1 || doc.Results[0].Domain != "clean.test" {
+			t.Errorf("unexpected results: %+v", doc.Results)
+		}
+	})
+
+	t.Run("long flag and value flag after domain", func(t *testing.T) {
+		var captured audit.Options
+		app, stdout, stderr := newCLIApp(t, w, "", &captured)
+		if code := app.Run(context.Background(), []string{"clean.test", "--json", "-c", "2", "-timeout", "3s"}); code != 0 {
+			t.Fatalf("exit = %d, want 0 (stderr: %s)", code, stderr.String())
+		}
+		if captured.Timeout != 3*time.Second {
+			t.Errorf("Timeout = %v, want 3s", captured.Timeout)
+		}
+		decodeReport(t, stdout.String())
+	})
+
+	t.Run("subcommand with trailing flags and multiple domains", func(t *testing.T) {
+		app, stdout, stderr := newCLIApp(t, w, "", nil)
+		if code := app.Run(context.Background(), []string{"mailsec", "clean.test", "-json"}); code != 0 {
+			t.Fatalf("exit = %d, want 0 (stderr: %s)", code, stderr.String())
+		}
+		doc := decodeReport(t, stdout.String())
+		if doc.Results[0].Mail == nil || doc.Results[0].Takeover != nil {
+			t.Errorf("mailsec subcommand did not run alone: %+v", doc.Results[0])
+		}
+
+		app, stdout, stderr = newCLIApp(t, w, "", nil)
+		if code := app.Run(context.Background(), []string{"clean.test", "-json", "hostile.test"}); code != 1 {
+			t.Fatalf("exit = %d, want 1 (stderr: %s)", code, stderr.String())
+		}
+		doc = decodeReport(t, stdout.String())
+		if doc.Summary.Targets != 2 || doc.Results[0].Domain != "clean.test" || doc.Results[1].Domain != "hostile.test" {
+			t.Errorf("domain order must be preserved around flags: %+v", doc.Results)
+		}
+	})
+
+	t.Run("double dash keeps dash-prefixed targets positional", func(t *testing.T) {
+		app, _, stderr := newCLIApp(t, w, "", nil)
+		if code := app.Run(context.Background(), []string{"--", "-json"}); code != 2 {
+			t.Errorf("exit = %d, want 2 for a dash-prefixed target after --", code)
+		}
+		if !strings.Contains(stderr.String(), `invalid target "-json"`) {
+			t.Errorf("stderr = %q, want the dash-prefixed value treated as a target", stderr.String())
+		}
+	})
+}
+
 func TestCLIFlagsReachAuditor(t *testing.T) {
 	w := newTestWorld(t)
 	w.setupCleanDomain(t, "clean.test")

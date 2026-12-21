@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -109,7 +110,9 @@ func TestAuditDanglingCNAME(t *testing.T) {
 	t.Run("dangling destination is unregistered", func(t *testing.T) {
 		w := newTestWorld(t)
 		w.res.cname["sub.dangling.test"] = "old.dangling.test"
+		var rdapHits atomic.Int32
 		w.rdapExtra["dangling.test"] = func(wr http.ResponseWriter, r *http.Request) {
+			rdapHits.Add(1)
 			wr.WriteHeader(http.StatusNotFound)
 			io.WriteString(wr, `{"errorCode":404,"title":"Not Found"}`)
 		}
@@ -118,11 +121,31 @@ func TestAuditDanglingCNAME(t *testing.T) {
 		if !got.Vulnerable {
 			t.Fatalf("expected vulnerable result: %+v", got)
 		}
-		if len(got.Dangling) != 1 || got.Dangling[0].Domain != "dangling.test" || got.Dangling[0].Found {
-			t.Fatalf("dangling registration = %+v, want unregistered dangling.test", got.Dangling)
+		// The dangling target shares the scanned registrable domain, so the
+		// main RDAP check already covers dangling.test.
+		if len(got.Dangling) != 0 {
+			t.Fatalf("dangling registrations = %+v, want none (covered by main RDAP)", got.Dangling)
+		}
+		if got.RDAP == nil || got.RDAP.Domain != "dangling.test" || got.RDAP.Found {
+			t.Fatalf("main RDAP result = %+v, want unregistered dangling.test", got.RDAP)
 		}
 		requireFinding(t, got.Findings, "takeover.dangling_unknown", finding.High)
 		requireFinding(t, got.Findings, "rdap.not_registered", finding.High)
+		// The main RDAP check already audited dangling.test (the registrable
+		// domain of sub.dangling.test), so neither the request nor the finding
+		// may be duplicated by the dangling-destination check.
+		notRegistered := 0
+		for _, f := range got.Findings {
+			if f.Code == "rdap.not_registered" {
+				notRegistered++
+			}
+		}
+		if notRegistered != 1 {
+			t.Errorf("rdap.not_registered findings = %d, want exactly 1", notRegistered)
+		}
+		if hits := rdapHits.Load(); hits != 1 {
+			t.Errorf("RDAP requests for dangling.test = %d, want 1", hits)
+		}
 	})
 
 	t.Run("dangling destination is registered", func(t *testing.T) {
@@ -130,8 +153,11 @@ func TestAuditDanglingCNAME(t *testing.T) {
 		w.res.cname["sub.dangling.test"] = "old.dangling.test"
 
 		got := w.auditor().Audit(context.Background(), "sub.dangling.test")
-		if len(got.Dangling) != 1 || !got.Dangling[0].Found {
-			t.Fatalf("dangling registration = %+v, want registered dangling.test", got.Dangling)
+		if len(got.Dangling) != 0 {
+			t.Fatalf("dangling registrations = %+v, want none (covered by main RDAP)", got.Dangling)
+		}
+		if got.RDAP == nil || !got.RDAP.Found {
+			t.Fatalf("main RDAP result = %+v, want registered dangling.test", got.RDAP)
 		}
 		requireFinding(t, got.Findings, "takeover.dangling_unknown", finding.High)
 		if f := findCode(got.Findings, "rdap.not_registered"); f != nil {

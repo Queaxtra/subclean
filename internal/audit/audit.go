@@ -259,7 +259,11 @@ func (a *Auditor) Audit(ctx context.Context, domain string) Result {
 	// the takeover check knows where a CNAME points.
 	if a.rdapActive && res.Takeover != nil && res.Takeover.Dangling && res.Takeover.Target != "" {
 		base := domainname.BaseDomain(res.Takeover.Target)
-		if base != "" && base != domain {
+		scanBase := domainname.BaseDomain(domain)
+		// Skip the extra lookup when the main RDAP check already audited the
+		// same registrable domain (for example a subdomain whose dangling
+		// CNAME points at a sibling host).
+		if base != "" && base != scanBase {
 			if ctx.Err() != nil {
 				mu.Lock()
 				res.Canceled = true

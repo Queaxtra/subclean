@@ -317,6 +317,32 @@ func TestReportTextSingularDay(t *testing.T) {
 	}
 }
 
+func TestReportTextStripsControlCharacters(t *testing.T) {
+	res := sampleCleanResult()
+	res.Mail.SPF.Record = "v=spf1 \x1b[31m-all"
+	res.Findings = []finding.Finding{{
+		Code: "mailsec.test", Severity: finding.Low,
+		Title:  "record \x1b[31mRED\x1b[0m",
+		Detail: "value \x1b]0;pwned\x07 text\u009b2J\x7f",
+	}}
+	var buf bytes.Buffer
+	if err := report.WriteText(&buf, report.Build("1.2.3", reportNow, time.Second, []audit.Result{res})); err != nil {
+		t.Fatalf("WriteText: %v", err)
+	}
+	out := buf.String()
+	for _, bad := range []string{"\x1b", "\x07", "\u009b", "\x7f"} {
+		if strings.Contains(out, bad) {
+			t.Errorf("terminal output contains control sequence %q:\n%s", bad, out)
+		}
+	}
+	for _, want := range []string{"RED", "pwned", "v=spf1 [31m-all"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("sanitized output lost printable content %q:\n%s", want, out)
+		}
+	}
+	assertTablesAligned(t, out)
+}
+
 func TestReportTextEmpty(t *testing.T) {
 	doc := report.Build("dev", reportNow, 0, nil)
 	var buf bytes.Buffer

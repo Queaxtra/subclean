@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/queaxtra/subclean/internal/audit"
@@ -84,10 +85,11 @@ func formatDuration(d time.Duration) string {
 }
 
 func resultHeadline(res audit.Result) string {
+	domain := singleLine(res.Domain)
 	if res.Canceled {
-		return fmt.Sprintf("%s · CANCELED", res.Domain)
+		return fmt.Sprintf("%s · CANCELED", domain)
 	}
-	headline := fmt.Sprintf("%s · %s (%d/100)", res.Domain, res.Score, res.Points)
+	headline := fmt.Sprintf("%s · %s (%d/100)", domain, res.Score, res.Points)
 	switch {
 	case res.Vulnerable:
 		headline += " · VULNERABLE"
@@ -554,9 +556,23 @@ func writeTable(w *bufio.Writer, header []string, rows [][]string) {
 	border("└", "┴", "┘")
 }
 
-// singleLine collapses whitespace so multi-line details never break layout.
+// singleLine collapses whitespace and drops control characters (C0/C1, DEL)
+// so multi-line details never break layout and data from DNS, WHOIS or HTTP
+// cannot inject terminal escape sequences into the monochrome output.
 func singleLine(s string) string {
-	return strings.Join(strings.Fields(s), " ")
+	var b strings.Builder
+	b.Grow(len(s))
+	for _, r := range s {
+		switch {
+		case unicode.IsSpace(r):
+			b.WriteByte(' ')
+		case unicode.IsControl(r):
+			// Drop ESC, BEL, CSI/OSC introducers and other control runes.
+		default:
+			b.WriteRune(r)
+		}
+	}
+	return strings.Join(strings.Fields(b.String()), " ")
 }
 
 // truncate shortens s to at most maxRunes runes, appending an ellipsis when
