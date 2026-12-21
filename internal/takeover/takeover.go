@@ -252,7 +252,23 @@ type probeOutcome struct {
 }
 
 func (c *Checker) probe(ctx context.Context, sig *Signature, target string) (probeOutcome, error) {
-	probeURL := sig.ProbeScheme() + "://" + target + "/"
+	out, err := c.probeOnce(ctx, sig, target, sig.ProbeScheme())
+	if err == nil || sig.Scheme != "" || ctx.Err() != nil {
+		return out, err
+	}
+	// Some provider endpoints (notably S3 static website hosting) only serve
+	// plain HTTP. If the default HTTPS attempt fails at the transport level,
+	// retry once over HTTP before giving up.
+	c.log().Debug("HTTPS fingerprint probe failed, retrying over HTTP", "target", target, "err", err)
+	fallback, fallbackErr := c.probeOnce(ctx, sig, target, "http")
+	if fallbackErr != nil {
+		return out, err
+	}
+	return fallback, nil
+}
+
+func (c *Checker) probeOnce(ctx context.Context, sig *Signature, target, scheme string) (probeOutcome, error) {
+	probeURL := scheme + "://" + target + "/"
 	out := probeOutcome{URL: probeURL}
 
 	pctx, cancel := context.WithTimeout(ctx, c.probeTimeout())

@@ -264,8 +264,8 @@ func evaluateDMARC(records []string, inherited bool) (*DMARC, []finding.Finding)
 			effective = dmarc.SubdomainPolicy
 		}
 		dmarc.EffectivePolicy = effective
-		switch effective {
-		case "none":
+		switch {
+		case effective == "none":
 			title := "DMARC policy p=none only monitors; spoofed mail is still delivered"
 			if inherited && dmarc.SubdomainPolicy == "none" {
 				title = "DMARC subdomain policy sp=none only monitors; spoofed subdomain mail is still delivered"
@@ -276,8 +276,15 @@ func evaluateDMARC(records []string, inherited bool) (*DMARC, []finding.Finding)
 				Title:    title,
 				Detail:   dmarc.Record,
 			})
+		case dmarc.Pct == 0:
+			findings = append(findings, finding.Finding{
+				Code:     "mailsec.dmarc_none",
+				Severity: finding.High,
+				Title:    "DMARC pct=0 applies the policy to 0% of mail; spoofed mail is still delivered",
+				Detail:   dmarc.Record,
+			})
 		}
-		if dmarc.Pct < 100 && effective != "none" {
+		if dmarc.Pct < 100 && dmarc.Pct > 0 && effective != "none" {
 			findings = append(findings, finding.Finding{
 				Code:     "mailsec.dmarc_pct",
 				Severity: finding.Low,

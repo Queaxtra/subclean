@@ -65,7 +65,8 @@ or an inconclusive check without a confirmed vulnerability).
   null keys). Subdomains inherit SPF, DMARC and DKIM from their organizational
   domain.
 - **Open AXFR detection:** speaks the DNS wire protocol directly over TCP to
-  every authoritative nameserver; no `dig`, no external tools.
+  every authoritative nameserver (subdomains without their own delegation use
+  the parent zone's nameservers); no `dig`, no external tools.
 - **Registration audit:** queries official IANA RDAP servers over HTTP/JSON,
   falls back to WHOIS port 43, flags expiry, hold and delete states, and checks
   whether dangling CNAME destination domains are still registered.

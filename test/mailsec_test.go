@@ -98,7 +98,7 @@ func TestMailsecSPFFindings(t *testing.T) {
 		{"implicit plus all", []string{"v=spf1 all"}, map[string]finding.Severity{"mailsec.spf_allow_all": finding.Critical}},
 		{"neutral all", []string{"v=spf1 ?all"}, map[string]finding.Severity{"mailsec.spf_neutral_all": finding.High}},
 		{"softfail all", []string{"v=spf1 ~all"}, map[string]finding.Severity{"mailsec.spf_softfail": finding.Low}},
-		{"no all", []string{"v=spf1 ip4:192.0.2.0/24"}, map[string]finding.Severity{"mailsec.spf_invalid": finding.High, "mailsec.spf_no_all": finding.Medium}},
+		{"no all", []string{"v=spf1 ip4:192.0.2.0/24"}, map[string]finding.Severity{"mailsec.spf_no_all": finding.Medium}},
 		{"multiple", []string{"v=spf1 -all", "v=spf1 ~all"}, map[string]finding.Severity{"mailsec.spf_multiple": finding.High}},
 		{"lookup limit", []string{tooManyIncludes}, map[string]finding.Severity{"mailsec.spf_lookup_limit": finding.High}},
 		{"long but valid", []string{"v=spf1 " + strings.Repeat("ip4:192.0.2.0/24 ", 30) + "-all"}, map[string]finding.Severity{"mailsec.spf_too_long": finding.Low}},
@@ -205,6 +205,27 @@ func TestParseSPF(t *testing.T) {
 		}
 	})
 
+	t.Run("record without all is still valid", func(t *testing.T) {
+		spf := mailsec.ParseSPF("v=spf1 ip4:192.0.2.0/24")
+		if !spf.Valid || len(spf.Issues) != 0 || spf.All {
+			t.Fatalf("missing 'all' is a hygiene issue, not a syntax error: %+v", spf)
+		}
+	})
+
+	t.Run("modifier after all is allowed", func(t *testing.T) {
+		spf := mailsec.ParseSPF("v=spf1 -all exp=explain.example.net")
+		if !spf.Valid {
+			t.Fatalf("modifiers are collected independently of 'all': %v", spf.Issues)
+		}
+	})
+
+	t.Run("duplicate modifier", func(t *testing.T) {
+		spf := mailsec.ParseSPF("v=spf1 redirect=_spf.example.net redirect=_spf2.example.net")
+		if spf.Valid || !strings.Contains(strings.Join(spf.Issues, ";"), "more than once") {
+			t.Fatalf("expected duplicate modifier issue, got %v", spf.Issues)
+		}
+	})
+
 	t.Run("qualifier on modifier", func(t *testing.T) {
 		spf := mailsec.ParseSPF("v=spf1 +redirect=_spf.example.net")
 		if spf.Valid {
@@ -231,6 +252,7 @@ func TestMailsecDMARCFindings(t *testing.T) {
 		{"quarantine", []string{"v=DMARC1; p=quarantine; rua=mailto:dmarc@example.test"}, map[string]finding.Severity{}},
 		{"reject without rua", []string{"v=DMARC1; p=reject"}, map[string]finding.Severity{"mailsec.dmarc_no_rua": finding.Info}},
 		{"pct below 100", []string{"v=DMARC1; p=reject; pct=50; rua=mailto:dmarc@example.test"}, map[string]finding.Severity{"mailsec.dmarc_pct": finding.Low}},
+		{"pct zero is not enforced", []string{"v=DMARC1; p=reject; pct=0; rua=mailto:dmarc@example.test"}, map[string]finding.Severity{"mailsec.dmarc_none": finding.High}},
 		{"invalid policy", []string{"v=DMARC1; p=bogus; rua=mailto:dmarc@example.test"}, map[string]finding.Severity{"mailsec.dmarc_invalid": finding.High}},
 		{"missing policy", []string{"v=DMARC1; rua=mailto:dmarc@example.test"}, map[string]finding.Severity{"mailsec.dmarc_invalid": finding.High}},
 		{"invalid pct", []string{"v=DMARC1; p=reject; pct=abc; rua=mailto:dmarc@example.test"}, map[string]finding.Severity{"mailsec.dmarc_invalid": finding.High}},

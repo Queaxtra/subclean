@@ -440,6 +440,21 @@ func parseTime(value string) (time.Time, bool) {
 	return time.Time{}, false
 }
 
+// normalizeStatus folds EPP status spellings such as "pending delete",
+// "pendingDelete" and "PENDING_DELETE" into one comparable token.
+func normalizeStatus(status string) string {
+	var b strings.Builder
+	b.Grow(len(status))
+	for _, r := range strings.ToLower(status) {
+		switch r {
+		case ' ', '-', '_', '\t':
+			continue
+		}
+		b.WriteRune(r)
+	}
+	return b.String()
+}
+
 // assess derives expiry and status findings from a registration record.
 func (c *Checker) assess(reg *Registration) {
 	if !reg.Found {
@@ -475,23 +490,23 @@ func (c *Checker) assess(reg *Registration) {
 		}
 	}
 	for _, status := range reg.Statuses {
-		s := strings.ToLower(status)
+		s := normalizeStatus(status)
 		switch {
-		case strings.Contains(s, "pending delete"), strings.Contains(s, "redemption"):
+		case strings.Contains(s, "pendingdelete") || strings.Contains(s, "redemption"):
 			reg.Findings = append(reg.Findings, finding.Finding{
 				Code:     "rdap.pending_delete",
 				Severity: finding.High,
 				Title:    fmt.Sprintf("Domain is in delete/redemption status (%s)", status),
 				Detail:   "The registration is being torn down and can be re-registered by anyone once released.",
 			})
-		case strings.Contains(s, "client hold"), strings.Contains(s, "server hold"):
+		case strings.Contains(s, "clienthold") || strings.Contains(s, "serverhold"):
 			reg.Findings = append(reg.Findings, finding.Finding{
 				Code:     "rdap.on_hold",
 				Severity: finding.Medium,
 				Title:    fmt.Sprintf("Domain is on hold (%s)", status),
 				Detail:   "Registries and registrars put domains on hold when there is billing or legal trouble; resolution is suspended.",
 			})
-		case strings.Contains(s, "pending transfer"):
+		case strings.Contains(s, "pendingtransfer"):
 			reg.Findings = append(reg.Findings, finding.Finding{
 				Code:     "rdap.pending_transfer",
 				Severity: finding.Low,

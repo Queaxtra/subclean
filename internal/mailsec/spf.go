@@ -32,10 +32,8 @@ func ParseSPF(record string) SPF {
 		return spf
 	}
 	seenAll := false
+	seenModifiers := make(map[string]bool)
 	for _, rawTerm := range fields[1:] {
-		if seenAll {
-			spf.Issues = append(spf.Issues, fmt.Sprintf("term %q appears after 'all' and is ignored", rawTerm))
-		}
 		term := rawTerm
 		qualifier := "+"
 		hasQualifier := false
@@ -50,12 +48,19 @@ func ParseSPF(record string) SPF {
 		}
 		spf.Mechanisms = append(spf.Mechanisms, rawTerm)
 
-		// Modifiers are name=value and never carry a qualifier.
+		// Modifiers are name=value and never carry a qualifier. They are
+		// collected independently of mechanism order, so appearing after
+		// "all" is fine, but a modifier may only appear once.
 		if name, value, isModifier := strings.Cut(term, "="); isModifier && name != "" && !strings.ContainsAny(name, ":/") {
 			if hasQualifier {
 				spf.Issues = append(spf.Issues, fmt.Sprintf("modifier %q must not have a qualifier", rawTerm))
 			}
-			switch strings.ToLower(name) {
+			modName := strings.ToLower(name)
+			if seenModifiers[modName] {
+				spf.Issues = append(spf.Issues, fmt.Sprintf("modifier %q appears more than once", modName))
+			}
+			seenModifiers[modName] = true
+			switch modName {
 			case "redirect":
 				if value == "" {
 					spf.Issues = append(spf.Issues, "redirect modifier requires a domain")
@@ -81,6 +86,9 @@ func ParseSPF(record string) SPF {
 			continue
 		}
 
+		if seenAll {
+			spf.Issues = append(spf.Issues, fmt.Sprintf("mechanism %q appears after 'all' and is ignored", rawTerm))
+		}
 		name := term
 		arg := ""
 		if i := strings.IndexAny(term, ":/"); i >= 0 {
@@ -148,9 +156,9 @@ func ParseSPF(record string) SPF {
 	if spf.Lookups > maxSPFLookups {
 		spf.Issues = append(spf.Issues, fmt.Sprintf("%d DNS-querying terms exceed the RFC 7208 limit of %d", spf.Lookups, maxSPFLookups))
 	}
-	if !spf.All && !spf.Redirect {
-		spf.Issues = append(spf.Issues, "record has neither an 'all' mechanism nor a redirect modifier")
-	}
+	// A record without "all" and without redirect is syntactically valid (it
+	// simply returns Neutral for unmatched senders); evaluateSPF reports the
+	// missing "all" as a hygiene finding instead.
 	spf.Valid = len(spf.Issues) == 0
 	return spf
 }

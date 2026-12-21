@@ -340,7 +340,9 @@ func (c *Checker) transfer(ctx context.Context, domain, host string, ip net.IP) 
 		}
 	}
 
-	if res.RCode == "NOERROR" && total > 0 && (res.Complete || total > 1) {
+	// Any NOERROR answer with records (even a single opening SOA) is zone
+	// data leaking; refusals use REFUSED/NOTAUTH instead.
+	if res.RCode == "NOERROR" && total > 0 {
 		res.AXFRAllowed = true
 	}
 	c.log().Debug("AXFR probe", "nameserver", host, "address", addr, "rcode", res.RCode, "records", res.Records, "complete", res.Complete, "allowed", res.AXFRAllowed, "error", res.Error)

@@ -245,6 +245,24 @@ func TestZoneXFRTruncatedTransferStillLeaks(t *testing.T) {
 	}
 }
 
+func TestZoneXFRSingleSOAStillLeaks(t *testing.T) {
+	addr := startAXFRServer(t, func(string) [][]byte {
+		return [][]byte{wireResponse(0, 0, "example.test", wireSOA("example.test", 5))}
+	})
+	got, err := (&zonexfr.Checker{Resolver: zoneResolver(), Port: portOf(t, addr), Timeout: 2 * time.Second}).Check(context.Background(), "example.test")
+	if err != nil {
+		t.Fatalf("Check: %v", err)
+	}
+	nr := got.Nameservers[0]
+	if !got.Vulnerable || !nr.AXFRAllowed || nr.Complete || nr.Records != 1 {
+		t.Fatalf("a single NOERROR SOA is already zone data: %+v", nr)
+	}
+	f := requireFinding(t, got.Findings, "zonexfr.open", finding.Critical)
+	if !strings.Contains(f.Detail, "before the closing SOA") {
+		t.Errorf("detail = %q, want truncation note", f.Detail)
+	}
+}
+
 func TestZoneXFRRefused(t *testing.T) {
 	addr := startAXFRServer(t, func(string) [][]byte {
 		return [][]byte{wireResponse(0, 5, "example.test")} // REFUSED

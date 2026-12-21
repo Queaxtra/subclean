@@ -359,6 +359,36 @@ func TestTakeoverProbeFailureIsInconclusive(t *testing.T) {
 	}
 }
 
+func TestTakeoverHTTPFallbackForHTTPSFailure(t *testing.T) {
+	s3 := fixture(t, "s3_nosuchbucket.xml")
+	transport := roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		if req.URL.Scheme == "https" {
+			return nil, errors.New("tls: handshake failure")
+		}
+		rec := httptest.NewRecorder()
+		rec.WriteHeader(http.StatusNotFound)
+		io.WriteString(rec, s3)
+		return rec.Result(), nil
+	})
+	res := newMockResolver()
+	addCNAME(res, "static.example.test", "gone.s3-website-us-east-1.amazonaws.com")
+	addCNAME(res, "gone.s3-website-us-east-1.amazonaws.com", "")
+	addIP(res, "gone.s3-website-us-east-1.amazonaws.com", "203.0.113.40")
+
+	c := &takeover.Checker{Resolver: res, HTTP: &http.Client{Transport: transport}}
+	got, err := c.Check(context.Background(), "static.example.test")
+	if err != nil {
+		t.Fatalf("Check: %v", err)
+	}
+	if !got.Vulnerable || !got.FingerprintMatched || got.Provider != "AWS S3" {
+		t.Fatalf("expected HTTP fallback to confirm the takeover: %+v", got)
+	}
+	if got.ProbeURL != "http://gone.s3-website-us-east-1.amazonaws.com/" {
+		t.Errorf("ProbeURL = %q, want the HTTP fallback URL", got.ProbeURL)
+	}
+	requireFinding(t, got.Findings, "takeover.fingerprint", finding.Critical)
+}
+
 func TestTakeoverCustomSignatureScheme(t *testing.T) {
 	_, client := newTakeoverServer(t)
 	res := newMockResolver()

@@ -239,6 +239,21 @@ func TestRDAPExpiryAndStatusFindings(t *testing.T) {
 		requireFinding(t, reg.Findings, "rdap.pending_delete", finding.High)
 	})
 
+	t.Run("camelCase EPP statuses", func(t *testing.T) {
+		m2 := newRDAPMock(t, map[string]http.HandlerFunc{
+			"camel.test": func(w http.ResponseWriter, r *http.Request) {
+				io.WriteString(w, rdapDomainJSON("camel.test", time.Date(2028, 1, 1, 0, 0, 0, 0, time.UTC), "clientHold", "pendingDelete", "pendingTransfer"))
+			},
+		})
+		reg, err := newRDAPChecker(m2).Check(ctx, "camel.test")
+		if err != nil {
+			t.Fatalf("Check: %v", err)
+		}
+		requireFinding(t, reg.Findings, "rdap.on_hold", finding.Medium)
+		requireFinding(t, reg.Findings, "rdap.pending_delete", finding.High)
+		requireFinding(t, reg.Findings, "rdap.pending_transfer", finding.Low)
+	})
+
 	t.Run("custom warning threshold", func(t *testing.T) {
 		short := newRDAPChecker(m)
 		short.ExpiryWarn = 10 * 24 * time.Hour
@@ -321,6 +336,26 @@ func TestRDAPWhoisFallbackOnHTTPError(t *testing.T) {
 		t.Errorf("DaysLeft = %v, want 25", reg.DaysLeft)
 	}
 	requireFinding(t, reg.Findings, "rdap.expiring_soon", finding.High)
+}
+
+func TestRDAPWhoisCamelCaseStatus(t *testing.T) {
+	m := newRDAPMock(t, nil)
+	iana := startWhoisServer(t, "domain: ZZ\nrefer: whois.nic.zz\n")
+	whois := startWhoisServer(t, "Domain Name: HELD.ZZ\nRegistrar: Example Registrar\nRegistry Expiry Date: 2028-01-01T00:00:00Z\nDomain Status: clientHold https://icann.org/epp#clientHold\n")
+
+	checker := newRDAPChecker(m)
+	checker.Dial = mappedDial(map[string]string{
+		"whois.iana.org:43": iana,
+		"whois.nic.zz:43":   whois,
+	})
+	reg, err := checker.Check(context.Background(), "held.zz")
+	if err != nil {
+		t.Fatalf("Check: %v", err)
+	}
+	if reg.Source != "whois" || !reg.Found {
+		t.Fatalf("unexpected registration: %+v", reg)
+	}
+	requireFinding(t, reg.Findings, "rdap.on_hold", finding.Medium)
 }
 
 func TestRDAPWhoisForTLDWithoutBootstrapEntry(t *testing.T) {
