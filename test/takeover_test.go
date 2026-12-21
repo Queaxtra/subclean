@@ -48,6 +48,18 @@ func newTakeoverServer(t *testing.T) (*httptest.Server, *http.Client) {
 		case "unclaimed.herokuapp.com":
 			w.WriteHeader(http.StatusNotFound)
 			io.WriteString(w, heroku)
+		case "unclaimed.bitbucket.io":
+			w.WriteHeader(http.StatusNotFound)
+			io.WriteString(w, "Repository not found")
+		case "unclaimed.ghost.io":
+			w.WriteHeader(http.StatusNotFound)
+			io.WriteString(w, "Site unavailable")
+		case "unclaimed.youtrack.cloud":
+			w.WriteHeader(http.StatusNotFound)
+			io.WriteString(w, "team.example is not a registered InCloud YouTrack")
+		case "unclaimed.helpscoutdocs.com":
+			w.WriteHeader(http.StatusNotFound)
+			io.WriteString(w, "No settings were found for this company:")
 		case "unclaimed.s3-website-us-east-1.amazonaws.com":
 			w.WriteHeader(http.StatusNotFound)
 			io.WriteString(w, s3)
@@ -93,6 +105,10 @@ func TestTakeoverFingerprintVulnerable(t *testing.T) {
 		{"aws s3", "static.example.test", "unclaimed.s3-website-us-east-1.amazonaws.com", "AWS S3", 404},
 		{"netlify", "docs.example.test", "unclaimed.netlify.app", "Netlify", 404},
 		{"cloudfront", "cdn.example.test", "unclaimed.cloudfront.net", "CloudFront", 403},
+		{"bitbucket", "code.example.test", "unclaimed.bitbucket.io", "Bitbucket", 404},
+		{"ghost", "blog.example.test", "unclaimed.ghost.io", "Ghost", 404},
+		{"youtrack", "issues.example.test", "unclaimed.youtrack.cloud", "JetBrains YouTrack", 404},
+		{"help scout", "docs.example.test", "unclaimed.helpscoutdocs.com", "Help Scout", 404},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -241,6 +257,21 @@ func TestTakeoverDanglingProvider(t *testing.T) {
 			t.Fatalf("unexpected result: %+v", got)
 		}
 		requireFinding(t, got.Findings, "takeover.dangling", finding.High)
+	})
+
+	t.Run("discourse nxdomain is critical", func(t *testing.T) {
+		res := newMockResolver()
+		addCNAME(res, "forum.example.test", "gone.trydiscourse.com")
+
+		c := &takeover.Checker{Resolver: res}
+		got, err := c.Check(context.Background(), "forum.example.test")
+		if err != nil {
+			t.Fatalf("Check: %v", err)
+		}
+		if !got.Dangling || !got.Vulnerable || got.Provider != "Discourse" {
+			t.Fatalf("unexpected result: %+v", got)
+		}
+		requireFinding(t, got.Findings, "takeover.dangling", finding.Critical)
 	})
 
 	t.Run("unknown provider is a dangling CNAME", func(t *testing.T) {
@@ -445,6 +476,18 @@ func TestTakeoverSignatureHostMatching(t *testing.T) {
 		{"CloudFront", "d111111abcdef8.cloudfront.net", true},
 		{"Heroku", "app.herokudns.com", true},
 		{"Netlify", "site.netlify.app", true},
+		{"Bitbucket", "team.bitbucket.io", true},
+		{"Bitbucket", "evilbitbucket.io", false},
+		{"Ghost", "blog.ghost.io", true},
+		{"Ngrok", "abc.ngrok.io", true},
+		{"Readme.io", "docs.readme.io", true},
+		{"JetBrains YouTrack", "team.youtrack.cloud", true},
+		{"Help Scout", "docs.helpscoutdocs.com", true},
+		{"UptimeRobot", "stats.uptimerobot.com", true},
+		{"Discourse", "forum.trydiscourse.com", true},
+		{"WordPress.com", "wordpress.com", true},
+		{"WordPress.com", "myblog.wordpress.com", true},
+		{"Worksites", "site.worksites.net", true},
 	}
 	for _, tc := range cases {
 		sig, ok := byProvider[tc.provider]
@@ -479,5 +522,37 @@ func TestFingerprintMatches(t *testing.T) {
 	}
 	if (takeover.Fingerprint{}).Matches(404, header, body) {
 		t.Error("empty fingerprint must never match")
+	}
+}
+
+func TestDefaultSignaturesWellFormed(t *testing.T) {
+	seen := make(map[string]bool)
+	for _, sig := range takeover.DefaultSignatures {
+		if sig.Provider == "" {
+			t.Error("signature with empty provider")
+		}
+		if seen[sig.Provider] {
+			t.Errorf("duplicate provider %q", sig.Provider)
+		}
+		seen[sig.Provider] = true
+		if len(sig.Patterns) == 0 {
+			t.Errorf("%s: no CNAME patterns", sig.Provider)
+		}
+		for _, pattern := range sig.Patterns {
+			if pattern == "" {
+				t.Errorf("%s: empty CNAME pattern", sig.Provider)
+			}
+		}
+		if len(sig.Fingerprints) == 0 && !sig.NXDomainUnclaimed {
+			t.Errorf("%s: neither fingerprints nor NXDomainUnclaimed", sig.Provider)
+		}
+		for _, fp := range sig.Fingerprints {
+			if fp.Status == 0 && fp.Header == "" && fp.BodyContains == "" {
+				t.Errorf("%s: empty fingerprint", sig.Provider)
+			}
+		}
+	}
+	if len(takeover.DefaultSignatures) < 30 {
+		t.Errorf("signature table has %d providers, want at least 30", len(takeover.DefaultSignatures))
 	}
 }

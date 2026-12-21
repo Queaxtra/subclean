@@ -269,6 +269,7 @@ func (c *Checker) transfer(ctx context.Context, domain, host string, ip net.IP) 
 	total := 0
 	soaCount := 0
 	haveSerial := false
+	leaked := false // at least one NOERROR message carried zone records
 
 	for {
 		var lenBuf [2]byte
@@ -309,6 +310,9 @@ func (c *Checker) transfer(ctx context.Context, domain, host string, ip net.IP) 
 			break
 		}
 		res.RCode = "NOERROR"
+		if len(resp.Records) > 0 {
+			leaked = true
+		}
 
 		for _, rec := range resp.Records {
 			total++
@@ -341,10 +345,9 @@ func (c *Checker) transfer(ctx context.Context, domain, host string, ip net.IP) 
 	}
 
 	// Any NOERROR answer with records (even a single opening SOA) is zone
-	// data leaking; refusals use REFUSED/NOTAUTH instead.
-	if res.RCode == "NOERROR" && total > 0 {
-		res.AXFRAllowed = true
-	}
+	// data leaking, and a later error mid-transfer does not undo the leak.
+	// Refusals use REFUSED/NOTAUTH and never contribute records.
+	res.AXFRAllowed = leaked
 	c.log().Debug("AXFR probe", "nameserver", host, "address", addr, "rcode", res.RCode, "records", res.Records, "complete", res.Complete, "allowed", res.AXFRAllowed, "error", res.Error)
 	return res
 }

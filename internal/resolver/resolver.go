@@ -29,12 +29,15 @@ type DNS struct {
 }
 
 // New returns a DNS resolver with the given per-lookup timeout. A non-positive
-// timeout selects 5 seconds.
+// timeout selects 5 seconds. It forces Go's native resolver (PreferGo) so
+// LookupCNAME keeps returning a dangling CNAME target instead of failing the
+// whole lookup, and so negative answers carry consistent DNSError flags across
+// platforms that would otherwise use a libc resolver.
 func New(timeout time.Duration) *DNS {
 	if timeout <= 0 {
 		timeout = 5 * time.Second
 	}
-	return &DNS{Resolver: net.DefaultResolver, Timeout: timeout}
+	return &DNS{Resolver: &net.Resolver{PreferGo: true}, Timeout: timeout}
 }
 
 func (d *DNS) netResolver() *net.Resolver {

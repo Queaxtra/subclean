@@ -252,7 +252,11 @@ func spfRow(mail *mailsec.Result) tableRow {
 	}
 	row.detail = mail.SPF.Record
 	if mail.SPF.Lookups > 0 {
-		row.detail += fmt.Sprintf(" (%d DNS lookups)", mail.SPF.Lookups)
+		noun := "lookups"
+		if mail.SPF.Lookups == 1 {
+			noun = "lookup"
+		}
+		row.detail += fmt.Sprintf(" (%d DNS %s)", mail.SPF.Lookups, noun)
 	}
 	row.detail += sourceSuffix(mail.SPF.SourceDomain, mail.Domain)
 	return row
@@ -286,6 +290,9 @@ func dmarcRow(mail *mailsec.Result) tableRow {
 	parts := []string{"p=" + mail.DMARC.Policy}
 	if mail.DMARC.SubdomainPolicy != "" {
 		parts = append(parts, "sp="+mail.DMARC.SubdomainPolicy)
+	}
+	if mail.DMARC.NonExistentSubdomainPolicy != "" {
+		parts = append(parts, "np="+mail.DMARC.NonExistentSubdomainPolicy)
 	}
 	if mail.DMARC.Pct != 100 {
 		parts = append(parts, fmt.Sprintf("pct=%d", mail.DMARC.Pct))
@@ -433,11 +440,11 @@ func registrationDetail(reg *rdap.Registration) string {
 			days := *reg.DaysLeft
 			switch {
 			case days < 0:
-				when += fmt.Sprintf(" (%d days ago)", -days)
+				when += fmt.Sprintf(" (%d %s ago)", -days, pluralDays(-days))
 			case days == 0:
 				when += " (today)"
 			default:
-				when += fmt.Sprintf(" (%d days left)", days)
+				when += fmt.Sprintf(" (%d %s left)", days, pluralDays(days))
 			}
 		}
 		parts = append(parts, when)
@@ -452,6 +459,13 @@ func registrationDetail(reg *rdap.Registration) string {
 		parts[len(parts)-1] += " via " + strings.ToUpper(reg.Source)
 	}
 	return strings.Join(parts, ", ")
+}
+
+func pluralDays(n int) string {
+	if n == 1 {
+		return "day"
+	}
+	return "days"
 }
 
 func writeSummaryTable(w *bufio.Writer, results []audit.Result) {

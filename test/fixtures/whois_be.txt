@@ -1,0 +1,18 @@
+% .be Whois Server 6.1
+% The WHOIS service offered by DNS Belgium ...
+Domain:	rtbf.be
+Status:	NOT AVAILABLE
+Registered:	Thu Feb 22 1996
+Registrant:
+	Not shown, please visit www.dnsbelgium.be for webbased whois.
+Registrar Technical Contacts:
+	Organisation:	BELNET
+Registrar:
+	Name:	BELNET
+	Website:	https://domains.belnet.be
+Nameservers:
+	ns1.belnet.be
+	ns2.rtbf.be (185.153.42.30)
+Keys:
+Flags:
+	clientTransferProhibited

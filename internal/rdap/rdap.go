@@ -43,6 +43,14 @@ type Checker struct {
 
 	mu        sync.Mutex
 	bootstrap map[string]string // lower-case TLD -> RDAP base URL
+	fetching  *bootstrapFetch
+}
+
+// bootstrapFetch lets concurrent callers share one in-flight bootstrap fetch.
+type bootstrapFetch struct {
+	done  chan struct{}
+	table map[string]string
+	err   error
 }
 
 // Registration is the registration state of one domain and the findings
@@ -181,7 +189,8 @@ func (c *Checker) Check(ctx context.Context, domain string) (*Registration, erro
 }
 
 // lookupBase returns the RDAP base URL for tld, fetching and caching the IANA
-// bootstrap registry on first use. Failures are not cached.
+// bootstrap registry on first use. Failures are not cached. Concurrent callers
+// share a single in-flight fetch instead of each downloading the registry.
 func (c *Checker) lookupBase(ctx context.Context, tld string) (string, error) {
 	tld = strings.ToLower(tld)
 	c.mu.Lock()
@@ -190,15 +199,42 @@ func (c *Checker) lookupBase(ctx context.Context, tld string) (string, error) {
 		c.mu.Unlock()
 		return base, nil
 	}
+	if inflight := c.fetching; inflight != nil {
+		c.mu.Unlock()
+		select {
+		case <-inflight.done:
+			if inflight.err != nil {
+				return "", inflight.err
+			}
+			return inflight.table[tld], nil
+		case <-ctx.Done():
+			return "", ctx.Err()
+		}
+	}
+	if err := ctx.Err(); err != nil {
+		c.mu.Unlock()
+		return "", err
+	}
+	inflight := &bootstrapFetch{done: make(chan struct{})}
+	c.fetching = inflight
 	c.mu.Unlock()
 
-	table, err := c.fetchBootstrap(ctx)
+	// The shared fetch must not be aborted by one caller's cancellation;
+	// waiters still return early through their own ctx and the fetch is
+	// bounded by the checker timeout.
+	table, err := c.fetchBootstrap(context.WithoutCancel(ctx))
+	inflight.table, inflight.err = table, err
+
+	c.mu.Lock()
+	if err == nil {
+		c.bootstrap = table
+	}
+	c.fetching = nil
+	c.mu.Unlock()
+	close(inflight.done)
 	if err != nil {
 		return "", err
 	}
-	c.mu.Lock()
-	c.bootstrap = table
-	c.mu.Unlock()
 	return table[tld], nil
 }
 
@@ -425,10 +461,17 @@ var timeLayouts = []string{
 	"2006-Jan-02",
 	"02.01.2006",
 	"2006/01/02",
+	"20060102",
+	"02/01/2006 15:04:05",
+	"02/01/2006",
+	"02-01-2006",
+	time.ANSIC,
+	"Mon Jan 2 2006",
 }
 
 func parseTime(value string) (time.Time, bool) {
 	value = strings.TrimSpace(value)
+	value = strings.TrimSpace(strings.TrimRight(value, "."))
 	if value == "" {
 		return time.Time{}, false
 	}

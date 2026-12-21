@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -56,6 +57,7 @@ type rdapMock struct {
 	bootstrapHits    atomic.Int32
 	domainHits       atomic.Int32
 	requestedDomains chan string
+	bootstrapDelay   time.Duration
 }
 
 // newRDAPMock serves the IANA bootstrap document and RDAP domain lookups.
@@ -72,6 +74,9 @@ func newRDAPMock(t *testing.T, extra map[string]http.HandlerFunc) *rdapMock {
 	var srv *httptest.Server
 	mux.HandleFunc("/bootstrap/dns.json", func(w http.ResponseWriter, r *http.Request) {
 		m.bootstrapHits.Add(1)
+		if m.bootstrapDelay > 0 {
+			time.Sleep(m.bootstrapDelay)
+		}
 		io.WriteString(w, strings.ReplaceAll(bootstrap, "__BASE__", srv.URL))
 	})
 	mux.HandleFunc("/rdap/domain/", func(w http.ResponseWriter, r *http.Request) {
@@ -498,5 +503,160 @@ func TestBaseDomain(t *testing.T) {
 		if got := domainname.BaseDomain(input); got != want {
 			t.Errorf("BaseDomain(%q) = %q, want %q", input, got, want)
 		}
+	}
+}
+
+func TestRDAPBootstrapFetchedOnceConcurrently(t *testing.T) {
+	m := newRDAPMock(t, nil)
+	m.bootstrapDelay = 100 * time.Millisecond
+	checker := newRDAPChecker(m)
+
+	var wg sync.WaitGroup
+	errs := make(chan error, 8)
+	for range 8 {
+		wg.Go(func() {
+			_, err := checker.Check(context.Background(), "far.test")
+			errs <- err
+		})
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		if err != nil {
+			t.Errorf("concurrent Check: %v", err)
+		}
+	}
+	if got := m.bootstrapHits.Load(); got != 1 {
+		t.Errorf("bootstrap fetches = %d, want 1 shared fetch for concurrent callers", got)
+	}
+}
+
+func TestRDAPWhoisFormatVariants(t *testing.T) {
+	cases := []struct {
+		name     string
+		response string
+		check    func(t *testing.T, reg *rdap.Registration)
+	}{
+		{
+			name:     "jprs .jp",
+			response: fixture(t, "whois_jprs.txt"),
+			check: func(t *testing.T, reg *rdap.Registration) {
+				if !reg.Found {
+					t.Fatal("rakuten.co.jp style record must be found")
+				}
+				if reg.Expires == nil || !reg.Expires.Equal(time.Date(2027, 2, 28, 0, 0, 0, 0, time.UTC)) {
+					t.Errorf("Expires = %v, want 2027-02-28", reg.Expires)
+				}
+				if reg.Registered == nil || !reg.Registered.Equal(time.Date(1997, 2, 7, 0, 0, 0, 0, time.UTC)) {
+					t.Errorf("Registered = %v, want 1997-02-07", reg.Registered)
+				}
+			},
+		},
+		{
+			name:     "trabis .tr",
+			response: fixture(t, "whois_tr.txt"),
+			check: func(t *testing.T, reg *rdap.Registration) {
+				if reg.Expires == nil || !reg.Expires.Equal(time.Date(2027, 8, 22, 0, 0, 0, 0, time.UTC)) {
+					t.Errorf("Expires = %v, want 2027-08-22", reg.Expires)
+				}
+				if reg.Registered == nil || !reg.Registered.Equal(time.Date(2001, 8, 23, 0, 0, 0, 0, time.UTC)) {
+					t.Errorf("Registered = %v, want 2001-08-23", reg.Registered)
+				}
+				if !strings.Contains(reg.Registrar, "ODTÜ") {
+					t.Errorf("Registrar = %q, want ODTÜ organization from the Registrar section", reg.Registrar)
+				}
+				if len(reg.Statuses) != 1 || reg.Statuses[0] != "Active" {
+					t.Errorf("Statuses = %v, want [Active]", reg.Statuses)
+				}
+			},
+		},
+		{
+			name:     "dns belgium .be",
+			response: fixture(t, "whois_be.txt"),
+			check: func(t *testing.T, reg *rdap.Registration) {
+				if !reg.Found {
+					t.Fatal(".be record must be found")
+				}
+				if reg.Registrar != "BELNET" {
+					t.Errorf("Registrar = %q, want BELNET from the Registrar section", reg.Registrar)
+				}
+				if reg.Registered == nil || !reg.Registered.Equal(time.Date(1996, 2, 22, 0, 0, 0, 0, time.UTC)) {
+					t.Errorf("Registered = %v, want 1996-02-22", reg.Registered)
+				}
+				if len(reg.Statuses) != 1 || reg.Statuses[0] != "NOT AVAILABLE" {
+					t.Errorf("Statuses = %v, want [NOT AVAILABLE]", reg.Statuses)
+				}
+			},
+		},
+		{
+			name:     "dns pt .pt",
+			response: fixture(t, "whois_pt.txt"),
+			check: func(t *testing.T, reg *rdap.Registration) {
+				if reg.Expires == nil || !reg.Expires.Equal(time.Date(2027, 11, 2, 23, 59, 0, 0, time.UTC)) {
+					t.Errorf("Expires = %v, want 2027-11-02 23:59", reg.Expires)
+				}
+				if reg.Registered == nil || !reg.Registered.Equal(time.Date(2002, 10, 30, 0, 0, 0, 0, time.UTC)) {
+					t.Errorf("Registered = %v, want 2002-10-30", reg.Registered)
+				}
+				if len(reg.Statuses) != 1 || reg.Statuses[0] != "Registered" {
+					t.Errorf("Statuses = %v, want [Registered]", reg.Statuses)
+				}
+			},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			reg := lookupWhoisFixture(t, tc.response)
+			tc.check(t, reg)
+		})
+	}
+}
+
+func lookupWhoisFixture(t *testing.T, response string) *rdap.Registration {
+	t.Helper()
+	m := newRDAPMock(t, nil)
+	iana := startWhoisServer(t, "domain: ZZ\nrefer: whois.nic.zz\n")
+	whois := startWhoisServer(t, response)
+	checker := newRDAPChecker(m)
+	checker.Dial = mappedDial(map[string]string{
+		"whois.iana.org:43": iana,
+		"whois.nic.zz:43":   whois,
+	})
+	reg, err := checker.Check(context.Background(), "example.zz")
+	if err != nil {
+		t.Fatalf("Check: %v", err)
+	}
+	return reg
+}
+
+func TestRDAPWhoisBlockedReplyIsError(t *testing.T) {
+	m := newRDAPMock(t, nil)
+	iana := startWhoisServer(t, "domain: ZZ\nrefer: whois.nic.zz\n")
+	whois := startWhoisServer(t, fixture(t, "whois_blocked.txt"))
+	checker := newRDAPChecker(m)
+	checker.Dial = mappedDial(map[string]string{
+		"whois.iana.org:43": iana,
+		"whois.nic.zz:43":   whois,
+	})
+	_, err := checker.Check(context.Background(), "sbb.zz")
+	if err == nil {
+		t.Fatal("an access-denied WHOIS reply must be an error, not 'not registered'")
+	}
+	if !strings.Contains(err.Error(), "unrecognised WHOIS reply") {
+		t.Errorf("error = %v, want unrecognised reply context", err)
+	}
+}
+
+func TestRDAPWhoisNotFoundTextInsideFieldIsStillRegistered(t *testing.T) {
+	response := "Domain Name: EXAMPLE.ZZ\nRegistrar Organization: Not Found\nRegistry Expiry Date: 2028-01-01T00:00:00Z\n"
+	reg := lookupWhoisFixture(t, response)
+	if !reg.Found {
+		t.Fatal("a field value reading 'Not Found' must not mark the domain as unregistered")
+	}
+	if reg.Registrar != "Not Found" {
+		t.Errorf("Registrar = %q, want %q", reg.Registrar, "Not Found")
+	}
+	if f := findCode(reg.Findings, "rdap.not_registered"); f != nil {
+		t.Errorf("unexpected not_registered finding: %+v", f)
 	}
 }

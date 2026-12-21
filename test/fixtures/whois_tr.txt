@@ -1,0 +1,21 @@
+** Domain Name: google.com.tr
+Domain Status: Active
+Frozen Status: -
+Transfer Status: The domain is LOCKED to transfer.
+
+** Registrant:
+Google LLC
+Hidden upon user request
+
+** Registrar:
+NIC Handle		: ogv40
+Organization Name	: ODTÜ GELİŞTİRME VAKFI BİLGİ TEKNOLOJİLERİ SAN. VE TİC. A.Ş.
+Address			: Mustafa Kemal Mahallesi Dumlupınar Bulvarı
+
+** Domain Servers:
+ns4.google.com
+ns1.google.com
+
+** Additional Info:
+Created on..............: 2001-Aug-23.
+Expires on..............: 2027-Aug-22.

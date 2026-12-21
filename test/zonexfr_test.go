@@ -263,6 +263,30 @@ func TestZoneXFRSingleSOAStillLeaks(t *testing.T) {
 	}
 }
 
+func TestZoneXFRLeakBeforeMidTransferError(t *testing.T) {
+	addr := startAXFRServer(t, func(string) [][]byte {
+		first := wireResponse(0, 0, "example.test",
+			wireSOA("example.test", 77),
+			wireNS("example.test", "ns1.example.test"),
+		)
+		// A server error after the first message must not erase the leak.
+		failure := wireResponse(0, 2, "example.test") // SERVFAIL
+		return [][]byte{first, failure}
+	})
+	got, err := (&zonexfr.Checker{Resolver: zoneResolver(), Port: portOf(t, addr), Timeout: 2 * time.Second}).Check(context.Background(), "example.test")
+	if err != nil {
+		t.Fatalf("Check: %v", err)
+	}
+	nr := got.Nameservers[0]
+	if !got.Vulnerable || !nr.AXFRAllowed || nr.Records != 2 || nr.RCode != "SERVFAIL" {
+		t.Fatalf("records leaked before the error must still count: %+v", nr)
+	}
+	if nr.Error == "" {
+		t.Errorf("mid-transfer error should be recorded: %+v", nr)
+	}
+	requireFinding(t, got.Findings, "zonexfr.open", finding.Critical)
+}
+
 func TestZoneXFRRefused(t *testing.T) {
 	addr := startAXFRServer(t, func(string) [][]byte {
 		return [][]byte{wireResponse(0, 5, "example.test")} // REFUSED

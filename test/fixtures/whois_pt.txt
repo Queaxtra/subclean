@@ -1,0 +1,7 @@
+Domain: sapo.pt
+Domain Status: Registered
+Creation Date: 30/10/2002 00:00:00
+Expiration Date: 02/11/2027 23:59:00
+Owner Name: MEO - SERVIÇOS DE COMUNICAÇÕES E MULTIMÉDIA S.A.
+Owner Country Code: PT
+Name Server: ns2.sapo.pt | IPv4: 212.55.154.194 and IPv6:

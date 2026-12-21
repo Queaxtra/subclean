@@ -63,17 +63,30 @@ func (c *Checker) Check(ctx context.Context, domain string) (*Result, error) {
 		res.Findings = append(res.Findings, findings...)
 	}
 
-	// DMARC lives in _dmarc.<domain> and falls back to _dmarc.<base> for
-	// subdomains, where the sp= tag (or p=) governs the subdomain.
-	dmarcHost := "_dmarc." + domain
-	dmarcFallback := "_dmarc." + base
-	records, source, err = c.txtWithFallback(ctx, dmarcHost, dmarcFallback, func(r []string) bool { return len(dmarcRecords(r)) > 0 })
+	// DMARC policy discovery: exact record first, otherwise walk up the
+	// parent chain (RFC 9989 tree walk) and use the highest (fewest-label)
+	// name that publishes a DMARC record.
+	records, sourceDomain, err := c.findDMARC(ctx, domain)
 	if err != nil {
 		errs = append(errs, fmt.Errorf("mailsec: DMARC lookup: %w", err))
 	} else {
-		sourceDomain := strings.TrimPrefix(source, "_dmarc.")
 		inherited := sourceDomain != domain
-		dmarc, findings := evaluateDMARC(records, inherited)
+		// RFC 9989: for a subdomain that does not exist in DNS, the
+		// organizational record's np= tag applies instead of sp=/p=. The
+		// existence check only runs when an inherited record actually
+		// carries np=.
+		subdomainExists := true
+		if inherited {
+			if recs := dmarcRecords(records); len(recs) == 1 {
+				if parsed := ParseDMARC(recs[0]); parsed.Valid && parsed.NonExistentSubdomainPolicy != "" {
+					ips, ipErr := c.Resolver.LookupIP(ctx, domain)
+					if (ipErr == nil && len(ips) == 0) || resolver.IsNotFound(ipErr) {
+						subdomainExists = false
+					}
+				}
+			}
+		}
+		dmarc, findings := evaluateDMARC(records, inherited, subdomainExists)
 		dmarc.SourceDomain = sourceDomain
 		dmarc.Inherited = inherited
 		res.DMARC = dmarc
@@ -101,6 +114,42 @@ func (c *Checker) Check(ctx context.Context, domain string) (*Result, error) {
 		return res, errors.Join(errs...)
 	}
 	return res, nil
+}
+
+// maxDMARCWalkQueries bounds the DNS tree walk per RFC 9989.
+const maxDMARCWalkQueries = 8
+
+// findDMARC locates the DMARC TXT records that apply to domain. It queries
+// _dmarc.<domain>, then walks up one label at a time (never into a single-label
+// TLD) and keeps the highest name with a DMARC record. The returned source is
+// the domain whose _dmarc record was selected, or domain itself when none was
+// found.
+func (c *Checker) findDMARC(ctx context.Context, domain string) (records []string, source string, err error) {
+	// A record published at the exact author domain always wins.
+	exact, lookupErr := c.Resolver.LookupTXT(ctx, "_dmarc."+domain)
+	if lookupErr != nil && !resolver.IsNotFound(lookupErr) {
+		return nil, domain, lookupErr
+	}
+	if lookupErr == nil && len(dmarcRecords(exact)) > 0 {
+		return exact, domain, nil
+	}
+	// No record at the exact name: walk up the parent chain, keeping the
+	// highest (fewest-label) name that publishes a DMARC record.
+	labels := strings.Split(domain, ".")
+	for step := 1; step < len(labels)-1 && step < maxDMARCWalkQueries; step++ {
+		candidate := strings.Join(labels[step:], ".")
+		found, lookupErr := c.Resolver.LookupTXT(ctx, "_dmarc."+candidate)
+		if lookupErr != nil && !resolver.IsNotFound(lookupErr) {
+			return nil, source, lookupErr
+		}
+		if lookupErr == nil && len(dmarcRecords(found)) > 0 {
+			records, source = found, candidate
+		}
+	}
+	if source == "" {
+		return nil, domain, nil
+	}
+	return records, source, nil
 }
 
 // txtWithFallback looks up TXT records at host. When match rejects the result
@@ -236,7 +285,7 @@ func dmarcRecords(records []string) []string {
 	return out
 }
 
-func evaluateDMARC(records []string, inherited bool) (*DMARC, []finding.Finding) {
+func evaluateDMARC(records []string, inherited, subdomainExists bool) (*DMARC, []finding.Finding) {
 	var findings []finding.Finding
 	dmarcRecords := dmarcRecords(records)
 	switch len(dmarcRecords) {
@@ -260,15 +309,28 @@ func evaluateDMARC(records []string, inherited bool) (*DMARC, []finding.Finding)
 			return &dmarc, findings
 		}
 		effective := dmarc.Policy
-		if inherited && dmarc.SubdomainPolicy != "" {
-			effective = dmarc.SubdomainPolicy
+		effectiveTag := "p"
+		if inherited {
+			switch {
+			case !subdomainExists && dmarc.NonExistentSubdomainPolicy != "":
+				effective = dmarc.NonExistentSubdomainPolicy
+				effectiveTag = "np"
+			case dmarc.SubdomainPolicy != "":
+				effective = dmarc.SubdomainPolicy
+				effectiveTag = "sp"
+			}
 		}
 		dmarc.EffectivePolicy = effective
 		switch {
 		case effective == "none":
-			title := "DMARC policy p=none only monitors; spoofed mail is still delivered"
-			if inherited && dmarc.SubdomainPolicy == "none" {
+			var title string
+			switch effectiveTag {
+			case "np":
+				title = "DMARC non-existent subdomain policy np=none only monitors; spoofed subdomain mail is still delivered"
+			case "sp":
 				title = "DMARC subdomain policy sp=none only monitors; spoofed subdomain mail is still delivered"
+			default:
+				title = "DMARC policy p=none only monitors; spoofed mail is still delivered"
 			}
 			findings = append(findings, finding.Finding{
 				Code:     "mailsec.dmarc_none",

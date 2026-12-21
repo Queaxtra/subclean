@@ -1,0 +1,16 @@
+[ JPRS database provides information on network administration. Its use is    ]
+[ restricted to network administration purposes. For further information,     ]
+[ use 'whois -h whois.jprs.jp help'. To suppress Japanese output, add'/e'     ]
+[ at the end of command, e.g. 'whois -h whois.jprs.jp xxx/e'.                 ]
+Domain Information: [ドメイン情報]
+a. [ドメイン名]                 RAKUTEN.CO.JP
+e. [そしきめい]                 らくてんぐるーぷかぶしきがいしゃ
+f. [組織名]                     楽天グループ株式会社
+g. [Organization]               Rakuten Group, Inc.
+l. [Organization Type]          joint stock corporation
+p. [ネームサーバ]               ns02.rakuten.co.jp
+p. [ネームサーバ]               ns01.rakuten.ad.jp
+[状態]                          Connected (2027/02/28)
+[登録年月日]                    1997/02/07
+[接続年月日]                    1997/02/19
+[最終更新]                      2026/07/15 11:11:58 (JST)

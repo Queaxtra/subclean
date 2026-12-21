@@ -159,7 +159,7 @@ func parseDKIMRecord(record string) (DKIMSelector, bool) {
 // finds. A non-nil error means the probe itself could not complete (every
 // selector lookup failed with a non-NXDOMAIN error).
 func (c *Checker) checkDKIM(ctx context.Context, domain string) (*DKIM, []finding.Finding, error) {
-	selectors := c.Selectors
+	selectors := dedupeSelectors(c.Selectors)
 	if len(selectors) == 0 {
 		selectors = DefaultSelectors
 	}
@@ -364,4 +364,20 @@ func randomLabel() string {
 		return fmt.Sprintf("%x", time.Now().UnixNano())
 	}
 	return hex.EncodeToString(b[:])
+}
+
+// dedupeSelectors lowercases selectors, trims whitespace and trailing dots,
+// drops empty entries, and removes duplicates while preserving order.
+func dedupeSelectors(in []string) []string {
+	seen := make(map[string]bool, len(in))
+	out := make([]string, 0, len(in))
+	for _, selector := range in {
+		selector = strings.TrimSuffix(strings.ToLower(strings.TrimSpace(selector)), ".")
+		if selector == "" || seen[selector] {
+			continue
+		}
+		seen[selector] = true
+		out = append(out, selector)
+	}
+	return out
 }

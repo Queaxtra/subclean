@@ -8,19 +8,20 @@ import (
 
 // DMARC is a parsed DMARC record (RFC 7489).
 type DMARC struct {
-	Record          string   `json:"record"`
-	SourceDomain    string   `json:"source_domain,omitempty"`
-	Inherited       bool     `json:"inherited,omitempty"`
-	EffectivePolicy string   `json:"effective_policy,omitempty"`
-	Valid           bool     `json:"valid"`
-	Policy          string   `json:"policy,omitempty"`
-	SubdomainPolicy string   `json:"subdomain_policy,omitempty"`
-	Pct             int      `json:"pct"`
-	RUA             []string `json:"rua,omitempty"`
-	RUF             []string `json:"ruf,omitempty"`
-	ADKIM           string   `json:"adkim,omitempty"`
-	ASPF            string   `json:"aspf,omitempty"`
-	Issues          []string `json:"issues,omitempty"`
+	Record                     string   `json:"record"`
+	SourceDomain               string   `json:"source_domain,omitempty"`
+	Inherited                  bool     `json:"inherited,omitempty"`
+	EffectivePolicy            string   `json:"effective_policy,omitempty"`
+	Valid                      bool     `json:"valid"`
+	Policy                     string   `json:"policy,omitempty"`
+	SubdomainPolicy            string   `json:"subdomain_policy,omitempty"`
+	NonExistentSubdomainPolicy string   `json:"np,omitempty"`
+	Pct                        int      `json:"pct"`
+	RUA                        []string `json:"rua,omitempty"`
+	RUF                        []string `json:"ruf,omitempty"`
+	ADKIM                      string   `json:"adkim,omitempty"`
+	ASPF                       string   `json:"aspf,omitempty"`
+	Issues                     []string `json:"issues,omitempty"`
 }
 
 // ParseDMARC parses and validates a DMARC record.
@@ -70,6 +71,13 @@ func ParseDMARC(record string) DMARC {
 				dmarc.SubdomainPolicy = strings.ToLower(value)
 			default:
 				dmarc.Issues = append(dmarc.Issues, fmt.Sprintf("invalid subdomain policy sp=%q", value))
+			}
+		case "np":
+			switch strings.ToLower(value) {
+			case "none", "quarantine", "reject":
+				dmarc.NonExistentSubdomainPolicy = strings.ToLower(value)
+			default:
+				dmarc.Issues = append(dmarc.Issues, fmt.Sprintf("invalid non-existent subdomain policy np=%q", value))
 			}
 		case "pct":
 			n, err := strconv.Atoi(value)

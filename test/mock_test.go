@@ -13,8 +13,10 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/queaxtra/subclean/internal/finding"
+	"github.com/queaxtra/subclean/internal/resolver"
 )
 
 //go:embed fixtures/*
@@ -241,4 +243,17 @@ func filterCodes(findings []finding.Finding, prefix string) []finding.Finding {
 		}
 	}
 	return out
+}
+
+func TestResolverDefaults(t *testing.T) {
+	r := resolver.New(0)
+	if r.Timeout != 5*time.Second {
+		t.Errorf("Timeout = %v, want 5s default", r.Timeout)
+	}
+	if r.Resolver == nil || !r.Resolver.PreferGo {
+		t.Error("New must wire a net.Resolver with PreferGo enabled")
+	}
+	if custom := resolver.New(2 * time.Second); custom.Timeout != 2*time.Second {
+		t.Errorf("Timeout = %v, want 2s", custom.Timeout)
+	}
 }

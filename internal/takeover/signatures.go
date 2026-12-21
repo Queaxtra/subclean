@@ -237,9 +237,116 @@ var DefaultSignatures = []Signature{
 	},
 	{
 		Provider: "WordPress.com",
-		Patterns: []string{"*.wordpress.com"},
+		Patterns: []string{"*.wordpress.com", "wordpress.com"},
 		Fingerprints: []Fingerprint{
 			{Status: 404, BodyContains: "Do you want to register"},
+		},
+	},
+	// The providers below come from the community can-i-take-over-xyz list
+	// entries currently marked vulnerable, with their published CNAME patterns
+	// and unclaimed-resource fingerprints.
+	{
+		Provider: "Bitbucket",
+		Patterns: []string{"*.bitbucket.io", "bitbucket.io"},
+		Fingerprints: []Fingerprint{
+			{BodyContains: "Repository not found"},
+		},
+	},
+	{
+		Provider: "Ghost",
+		Patterns: []string{"*.ghost.io", "ghost.io"},
+		Fingerprints: []Fingerprint{
+			{BodyContains: "Site unavailable"},
+			{BodyContains: "Failed to resolve DNS path for this host"},
+		},
+	},
+	{
+		Provider: "Ngrok",
+		Patterns: []string{"*.ngrok.io", "ngrok.io"},
+		Fingerprints: []Fingerprint{
+			{BodyContains: "ngrok.io not found"},
+		},
+	},
+	{
+		Provider: "Readme.io",
+		Patterns: []string{"readme.io"},
+		Fingerprints: []Fingerprint{
+			{BodyContains: "The creators of this project are still working on making everything perfect!"},
+		},
+	},
+	{
+		Provider: "JetBrains YouTrack",
+		Patterns: []string{"*.youtrack.cloud", "youtrack.cloud"},
+		Fingerprints: []Fingerprint{
+			{BodyContains: "is not a registered InCloud YouTrack"},
+		},
+	},
+	{
+		Provider: "Help Scout",
+		Patterns: []string{"*.helpscoutdocs.com", "helpscoutdocs.com"},
+		Fingerprints: []Fingerprint{
+			{BodyContains: "No settings were found for this company:"},
+		},
+	},
+	{
+		Provider: "Help Juice",
+		Patterns: []string{"*.helpjuice.com", "helpjuice.com"},
+		Fingerprints: []Fingerprint{
+			{BodyContains: "We could not find what you're looking for."},
+		},
+	},
+	{
+		Provider: "UptimeRobot",
+		Patterns: []string{"*.stats.uptimerobot.com", "stats.uptimerobot.com"},
+		Fingerprints: []Fingerprint{
+			{BodyContains: "page not found"},
+		},
+	},
+	{
+		Provider: "Strikingly",
+		Patterns: []string{"*.strikinglydns.com", "strikinglydns.com"},
+		Fingerprints: []Fingerprint{
+			{BodyContains: "PAGE NOT FOUND."},
+		},
+	},
+	{
+		Provider:          "Discourse",
+		Patterns:          []string{"*.trydiscourse.com", "trydiscourse.com"},
+		NXDomainUnclaimed: true,
+	},
+	{
+		Provider: "Agile CRM",
+		Patterns: []string{"*.agilecrm.com", "agilecrm.com"},
+		Fingerprints: []Fingerprint{
+			{BodyContains: "Sorry, this page is no longer available."},
+		},
+	},
+	{
+		Provider: "Gemfury",
+		Patterns: []string{"*.furyns.com", "furyns.com"},
+		Fingerprints: []Fingerprint{
+			{BodyContains: "404: This page could not be found."},
+		},
+	},
+	{
+		Provider: "SurveySparrow",
+		Patterns: []string{"*.surveysparrow.com", "surveysparrow.com"},
+		Fingerprints: []Fingerprint{
+			{BodyContains: "Account not found."},
+		},
+	},
+	{
+		Provider: "HatenaBlog",
+		Patterns: []string{"*.hatenablog.com", "hatenablog.com"},
+		Fingerprints: []Fingerprint{
+			{BodyContains: "404 Blog is not found"},
+		},
+	},
+	{
+		Provider: "Worksites",
+		Patterns: []string{"*.worksites.net", "worksites.net"},
+		Fingerprints: []Fingerprint{
+			{BodyContains: "Hello! Sorry, but the website you"},
 		},
 	},
 }

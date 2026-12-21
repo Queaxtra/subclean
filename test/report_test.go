@@ -245,7 +245,7 @@ func TestReportTextSingle(t *testing.T) {
 		"┌", "┬", "┐", "├", "┼", "┤", "└", "┴", "┘", "│",
 		"│ CHECK", "│ STATUS", "│ DETAIL",
 		"Takeover", "FAIL", "CNAME → sub.example.test → unclaimed.vercel-dns.com (Ve…",
-		"SPF", "PASS",
+		"SPF", "PASS", "v=spf1 include:_spf.example.net -all (1 DNS lookup)",
 		"DMARC", "p=none",
 		"DKIM", "google (rsa 2048)",
 		"Zone transfer", "2/2 nameserver(s) answered, no open transfer",
@@ -303,6 +303,18 @@ func TestReportTextBatch(t *testing.T) {
 		t.Error("terminal output must be monochrome")
 	}
 	assertTablesAligned(t, out)
+}
+
+func TestReportTextSingularDay(t *testing.T) {
+	res := sampleCleanResult()
+	res.RDAP.DaysLeft = intPtr(1)
+	var buf bytes.Buffer
+	if err := report.WriteText(&buf, report.Build("1.2.3", reportNow, time.Second, []audit.Result{res})); err != nil {
+		t.Fatalf("WriteText: %v", err)
+	}
+	if !strings.Contains(buf.String(), "(1 day left)") {
+		t.Errorf("output missing singular day grammar:\n%s", buf.String())
+	}
 }
 
 func TestReportTextEmpty(t *testing.T) {

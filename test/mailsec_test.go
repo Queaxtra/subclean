@@ -7,6 +7,7 @@ import (
 	"crypto/x509"
 	"encoding/base64"
 	"maps"
+	"net"
 	"strings"
 	"testing"
 
@@ -297,6 +298,139 @@ func TestMailsecDMARCTabSeparator(t *testing.T) {
 	}
 }
 
+func TestMailsecDMARCNonExistentSubdomainPolicy(t *testing.T) {
+	t.Run("np applies to a non-existent subdomain", func(t *testing.T) {
+		res := newMockResolver()
+		res.txt["_dmarc.example.test"] = []string{"v=DMARC1; p=reject; sp=quarantine; np=none; rua=mailto:dmarc@example.test"}
+		// ghost.example.test does not resolve (LookupIP -> not found).
+
+		got, err := mailChecker(res).Check(context.Background(), "ghost.example.test")
+		if err != nil {
+			t.Fatalf("Check: %v", err)
+		}
+		if got.DMARC == nil || !got.DMARC.Inherited {
+			t.Fatalf("DMARC should be inherited: %+v", got.DMARC)
+		}
+		if got.DMARC.NonExistentSubdomainPolicy != "none" || got.DMARC.SubdomainPolicy != "quarantine" {
+			t.Fatalf("unexpected parsed tags: %+v", got.DMARC)
+		}
+		if got.DMARC.EffectivePolicy != "none" {
+			t.Errorf("EffectivePolicy = %q, want none from np=", got.DMARC.EffectivePolicy)
+		}
+		f := requireFinding(t, got.Findings, "mailsec.dmarc_none", finding.High)
+		if !strings.Contains(f.Title, "np=none") {
+			t.Errorf("title = %q, want np=none mentioned", f.Title)
+		}
+	})
+
+	t.Run("existing subdomain uses sp instead of np", func(t *testing.T) {
+		res := newMockResolver()
+		res.txt["_dmarc.example.test"] = []string{"v=DMARC1; p=reject; sp=quarantine; np=none; rua=mailto:dmarc@example.test"}
+		res.ip["www.example.test"] = []net.IP{net.ParseIP("192.0.2.10")}
+
+		got, err := mailChecker(res).Check(context.Background(), "www.example.test")
+		if err != nil {
+			t.Fatalf("Check: %v", err)
+		}
+		if got.DMARC.EffectivePolicy != "quarantine" {
+			t.Errorf("EffectivePolicy = %q, want quarantine from sp=", got.DMARC.EffectivePolicy)
+		}
+		if f := findCode(got.Findings, "mailsec.dmarc_none"); f != nil {
+			t.Errorf("quarantine must not produce dmarc_none: %+v", f)
+		}
+	})
+
+	t.Run("np=reject protects non-existent subdomains", func(t *testing.T) {
+		res := newMockResolver()
+		res.txt["_dmarc.example.test"] = []string{"v=DMARC1; p=none; sp=none; np=reject; rua=mailto:dmarc@example.test"}
+
+		ghost, err := mailChecker(res).Check(context.Background(), "ghost.example.test")
+		if err != nil {
+			t.Fatalf("Check ghost: %v", err)
+		}
+		if ghost.DMARC.EffectivePolicy != "reject" {
+			t.Errorf("ghost EffectivePolicy = %q, want reject from np=", ghost.DMARC.EffectivePolicy)
+		}
+		if f := findCode(ghost.Findings, "mailsec.dmarc_none"); f != nil {
+			t.Errorf("np=reject must not produce dmarc_none: %+v", f)
+		}
+
+		res.ip["www.example.test"] = []net.IP{net.ParseIP("192.0.2.10")}
+		www, err := mailChecker(res).Check(context.Background(), "www.example.test")
+		if err != nil {
+			t.Fatalf("Check www: %v", err)
+		}
+		if www.DMARC.EffectivePolicy != "none" {
+			t.Errorf("www EffectivePolicy = %q, want none from sp=", www.DMARC.EffectivePolicy)
+		}
+		f := requireFinding(t, www.Findings, "mailsec.dmarc_none", finding.High)
+		if !strings.Contains(f.Title, "sp=none") {
+			t.Errorf("title = %q, want sp=none mentioned", f.Title)
+		}
+	})
+}
+
+func TestMailsecDMARCTreeWalk(t *testing.T) {
+	dmarcCodes := func(t *testing.T, res *mockResolver, domain string) (*mailsec.Result, map[string]finding.Severity) {
+		t.Helper()
+		got, err := mailChecker(res).Check(context.Background(), domain)
+		if err != nil {
+			t.Fatalf("Check %s: %v", domain, err)
+		}
+		return got, codesWithSeverity(filterCodes(got.Findings, "mailsec.dmarc_"))
+	}
+
+	t.Run("intermediate parent record is found", func(t *testing.T) {
+		res := newMockResolver()
+		res.txt["_dmarc.sub.example.test"] = []string{"v=DMARC1; p=reject; sp=quarantine; rua=mailto:dmarc@example.test"}
+
+		got, codes := dmarcCodes(t, res, "a.sub.example.test")
+		if got.DMARC == nil || !got.DMARC.Inherited || got.DMARC.SourceDomain != "sub.example.test" {
+			t.Fatalf("DMARC should come from sub.example.test: %+v", got.DMARC)
+		}
+		if got.DMARC.EffectivePolicy != "quarantine" {
+			t.Errorf("EffectivePolicy = %q, want quarantine from sp=", got.DMARC.EffectivePolicy)
+		}
+		if len(codes) != 0 {
+			t.Errorf("unexpected dmarc findings: %v", codes)
+		}
+	})
+
+	t.Run("highest record wins", func(t *testing.T) {
+		res := newMockResolver()
+		res.txt["_dmarc.sub.example.test"] = []string{"v=DMARC1; p=none; rua=mailto:a@example.test"}
+		res.txt["_dmarc.example.test"] = []string{"v=DMARC1; p=reject; sp=quarantine; rua=mailto:dmarc@example.test"}
+
+		got, codes := dmarcCodes(t, res, "a.sub.example.test")
+		if got.DMARC == nil || got.DMARC.SourceDomain != "example.test" {
+			t.Fatalf("the highest record (example.test) should win: %+v", got.DMARC)
+		}
+		if got.DMARC.EffectivePolicy != "quarantine" {
+			t.Errorf("EffectivePolicy = %q, want quarantine", got.DMARC.EffectivePolicy)
+		}
+		if len(codes) != 0 {
+			t.Errorf("unexpected dmarc findings: %v", codes)
+		}
+	})
+
+	t.Run("exact subdomain record overrides the walk", func(t *testing.T) {
+		res := newMockResolver()
+		res.txt["_dmarc.example.test"] = []string{"v=DMARC1; p=none; rua=mailto:dmarc@example.test"}
+		res.txt["_dmarc.a.sub.example.test"] = []string{"v=DMARC1; p=reject; rua=mailto:dmarc@example.test"}
+
+		got, codes := dmarcCodes(t, res, "a.sub.example.test")
+		if got.DMARC == nil || got.DMARC.Inherited || got.DMARC.SourceDomain != "a.sub.example.test" {
+			t.Fatalf("exact record should be used: %+v", got.DMARC)
+		}
+		if got.DMARC.EffectivePolicy != "reject" {
+			t.Errorf("EffectivePolicy = %q, want reject", got.DMARC.EffectivePolicy)
+		}
+		if len(codes) != 0 {
+			t.Errorf("unexpected dmarc findings: %v", codes)
+		}
+	})
+}
+
 func TestParseDMARC(t *testing.T) {
 	record := "v=DMARC1; p=quarantine; sp=reject; pct=25; rua=mailto:a@example.test, mailto:b@example.test; adkim=s; aspf=r"
 	d := mailsec.ParseDMARC(record)
@@ -305,6 +439,12 @@ func TestParseDMARC(t *testing.T) {
 	}
 	if d.Policy != "quarantine" || d.SubdomainPolicy != "reject" || d.Pct != 25 || d.ADKIM != "s" || d.ASPF != "r" {
 		t.Fatalf("unexpected parse: %+v", d)
+	}
+	if np := mailsec.ParseDMARC("v=DMARC1; p=reject; np=quarantine"); !np.Valid || np.NonExistentSubdomainPolicy != "quarantine" {
+		t.Fatalf("np= did not parse: %+v", np)
+	}
+	if bad := mailsec.ParseDMARC("v=DMARC1; p=reject; np=bogus"); bad.Valid {
+		t.Fatal("invalid np= must be rejected")
 	}
 	if len(d.RUA) != 2 {
 		t.Errorf("RUA = %v, want 2 entries", d.RUA)
@@ -592,5 +732,22 @@ func TestMailsecCustomSelectors(t *testing.T) {
 	}
 	if got.DKIM.SelectorsProbed != 1 || len(got.DKIM.Selectors) != 1 || got.DKIM.Selectors[0].Selector != "customsel" {
 		t.Fatalf("custom selector was not probed: %+v", got.DKIM)
+	}
+}
+
+func TestMailsecSelectorDedupe(t *testing.T) {
+	res := newCleanMailResolver(t)
+	res.txt["default._domainkey.example.test"] = []string{dkimRSA2048(t)}
+
+	c := &mailsec.Checker{Resolver: res, Selectors: []string{"Google", " google ", "default", "default.", "", "   "}}
+	got, err := c.Check(context.Background(), "example.test")
+	if err != nil {
+		t.Fatalf("Check: %v", err)
+	}
+	if got.DKIM.SelectorsProbed != 2 {
+		t.Errorf("SelectorsProbed = %d, want 2 after dedupe", got.DKIM.SelectorsProbed)
+	}
+	if len(got.DKIM.Selectors) != 2 {
+		t.Errorf("found selectors = %+v, want google and default", got.DKIM.Selectors)
 	}
 }

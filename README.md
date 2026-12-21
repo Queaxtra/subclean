@@ -56,14 +56,14 @@ or an inconclusive check without a confirmed vulnerability).
 ## Features
 
 - **Subdomain takeover:** walks CNAME chains and matches the target against an
-  embedded table of 16 cloud providers (Vercel, AWS S3, GitHub Pages, Netlify,
-  Heroku, CloudFront and more), confirming unclaimed resources with HTTP GET
-  fingerprints.
+  embedded table of 31 cloud providers (Vercel, AWS S3, GitHub Pages, Netlify,
+  Heroku, CloudFront, Bitbucket, Ghost and more), confirming unclaimed
+  resources with HTTP GET fingerprints.
 - **Email authentication:** parses SPF (syntax, qualifiers, 10-lookup limit),
   validates DMARC policy (`reject`/`quarantine` vs `none`) and probes DKIM
   selectors with key validation (RSA/Ed25519, weak or revoked keys, wildcard
-  null keys). Subdomains inherit SPF, DMARC and DKIM from their organizational
-  domain.
+  null keys). Subdomains inherit SPF, DMARC (`p`, `sp`, `np`) and DKIM from
+  their organizational domain.
 - **Open AXFR detection:** speaks the DNS wire protocol directly over TCP to
   every authoritative nameserver (subdomains without their own delegation use
   the parent zone's nameservers); no `dig`, no external tools.
