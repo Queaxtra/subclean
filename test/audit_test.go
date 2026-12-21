@@ -97,8 +97,12 @@ func TestAuditSubdomainTakeover(t *testing.T) {
 		t.Fatalf("RDAP should evaluate hostile.test: %+v", got.RDAP)
 	}
 	requireFinding(t, got.Findings, "rdap.expired", finding.Critical)
-	// A subdomain has no NS records of its own.
-	requireFinding(t, got.Findings, "zonexfr.no_ns", finding.High)
+	// The subdomain has no NS records of its own, so the AXFR probe uses the
+	// parent zone's nameservers and finds the open transfer there.
+	requireFinding(t, got.Findings, "zonexfr.open", finding.Critical)
+	if got.ZoneXFR == nil || got.ZoneXFR.ZoneDomain != "hostile.test" {
+		t.Fatalf("ZoneXFR should probe the parent zone: %+v", got.ZoneXFR)
+	}
 }
 
 func TestAuditDanglingCNAME(t *testing.T) {

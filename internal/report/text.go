@@ -15,6 +15,7 @@ import (
 	"github.com/queaxtra/subclean/internal/finding"
 	"github.com/queaxtra/subclean/internal/mailsec"
 	"github.com/queaxtra/subclean/internal/rdap"
+	"github.com/queaxtra/subclean/internal/zonexfr"
 )
 
 const (
@@ -357,7 +358,7 @@ func zoneXFRRow(res audit.Result) tableRow {
 				open = append(open, fmt.Sprintf("%s (%d records)", nr.Host, nr.Records))
 			}
 		}
-		row.detail = "OPEN AXFR: " + strings.Join(open, ", ")
+		row.detail = "OPEN AXFR: " + strings.Join(open, ", ") + zoneSuffix(z)
 		return row
 	}
 	if len(z.Nameservers) == 0 {
@@ -390,7 +391,17 @@ func zoneXFRRow(res audit.Result) tableRow {
 	if unreachable > 0 {
 		row.detail = fmt.Sprintf("%d/%d nameserver(s) answered, %d unreachable", reachable, len(z.Nameservers), unreachable)
 	}
+	row.detail += zoneSuffix(z)
 	return row
+}
+
+// zoneSuffix notes when a subdomain's AXFR probe used its parent zone's
+// nameservers.
+func zoneSuffix(z *zonexfr.Result) string {
+	if z.ZoneDomain != "" && z.ZoneDomain != z.Domain {
+		return " [zone " + z.ZoneDomain + "]"
+	}
+	return ""
 }
 
 func rdapRow(check string, reg *rdap.Registration, errMsg string) tableRow {

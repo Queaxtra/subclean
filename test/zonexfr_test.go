@@ -350,6 +350,52 @@ func TestZoneXFRNoNameservers(t *testing.T) {
 	})
 }
 
+func TestZoneXFRSubdomainFallsBackToBaseZone(t *testing.T) {
+	res := zoneResolver() // NS records exist only for example.test
+	refusedAddr := startAXFRServer(t, func(string) [][]byte {
+		return [][]byte{wireResponse(0, 5, "example.test")}
+	})
+	checker := &zonexfr.Checker{Resolver: res, Port: portOf(t, refusedAddr), Timeout: 2 * time.Second}
+
+	got, err := checker.Check(context.Background(), "sub.example.test")
+	if err != nil {
+		t.Fatalf("Check: %v", err)
+	}
+	if got.Vulnerable || len(got.Findings) != 0 {
+		t.Fatalf("delegated parent zone refusal must be clean: %+v", got)
+	}
+	if got.ZoneDomain != "example.test" {
+		t.Errorf("ZoneDomain = %q, want example.test", got.ZoneDomain)
+	}
+	if len(got.Nameservers) != 1 || got.Nameservers[0].Host != "ns1.example.test" {
+		t.Errorf("nameservers = %+v, want parent zone ns1.example.test", got.Nameservers)
+	}
+
+	t.Run("own delegation wins", func(t *testing.T) {
+		res := zoneResolver()
+		res.ns["sub.example.test"] = []*net.NS{{Host: "ns.sub.example.test."}}
+		res.ip["ns.sub.example.test"] = []net.IP{net.ParseIP("127.0.0.1")}
+		got, err := (&zonexfr.Checker{Resolver: res, Port: portOf(t, refusedAddr), Timeout: 2 * time.Second}).Check(context.Background(), "sub.example.test")
+		if err != nil {
+			t.Fatalf("Check: %v", err)
+		}
+		if got.ZoneDomain != "" {
+			t.Errorf("ZoneDomain = %q, want empty when the subdomain has its own NS", got.ZoneDomain)
+		}
+		if len(got.Nameservers) != 1 || got.Nameservers[0].Host != "ns.sub.example.test" {
+			t.Errorf("nameservers = %+v, want delegated ns.sub.example.test", got.Nameservers)
+		}
+	})
+
+	t.Run("subdomain of unregistered parent still reports no NS", func(t *testing.T) {
+		got, err := (&zonexfr.Checker{Resolver: newMockResolver(), Timeout: time.Second}).Check(context.Background(), "sub.ghost.test")
+		if err != nil {
+			t.Fatalf("Check: %v", err)
+		}
+		requireFinding(t, got.Findings, "zonexfr.no_ns", finding.High)
+	})
+}
+
 func TestZoneXFRAllUnreachable(t *testing.T) {
 	t.Run("nameserver does not resolve", func(t *testing.T) {
 		res := newMockResolver()

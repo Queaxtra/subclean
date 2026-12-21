@@ -17,6 +17,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/queaxtra/subclean/internal/domainname"
 	"github.com/queaxtra/subclean/internal/finding"
 	"github.com/queaxtra/subclean/internal/resolver"
 )
@@ -52,7 +53,11 @@ type NSResult struct {
 
 // Result is the zone-transfer assessment for one domain.
 type Result struct {
-	Domain      string            `json:"domain"`
+	Domain string `json:"domain"`
+	// ZoneDomain is the domain whose nameservers were probed. It differs from
+	// Domain when a subdomain without its own NS records falls back to its
+	// organizational domain's zone.
+	ZoneDomain  string            `json:"zone_domain,omitempty"`
 	Nameservers []NSResult        `json:"nameservers,omitempty"`
 	Vulnerable  bool              `json:"vulnerable"`
 	Findings    []finding.Finding `json:"findings,omitempty"`
@@ -98,12 +103,24 @@ func (c *Checker) Check(ctx context.Context, domain string) (*Result, error) {
 	res := &Result{Domain: domain}
 
 	nsList, err := c.Resolver.LookupNS(ctx, domain)
-	if err != nil {
-		if resolver.IsNotFound(err) {
-			res.Findings = append(res.Findings, noNSFinding(domain))
-			return res, nil
-		}
+	if err != nil && !resolver.IsNotFound(err) {
 		return res, fmt.Errorf("zonexfr: lookup NS for %s: %w", domain, err)
+	}
+	if len(nsList) == 0 {
+		// Subdomains are rarely delegated on their own; their zone is the
+		// organizational domain's, so probe that zone instead of reporting
+		// a missing NS delegation as a finding.
+		base := domainname.BaseDomain(domain)
+		if base != "" && base != domain {
+			baseNS, baseErr := c.Resolver.LookupNS(ctx, base)
+			if baseErr != nil && !resolver.IsNotFound(baseErr) {
+				return res, fmt.Errorf("zonexfr: lookup NS for %s: %w", base, baseErr)
+			}
+			if len(baseNS) > 0 {
+				nsList = baseNS
+				res.ZoneDomain = base
+			}
+		}
 	}
 	if len(nsList) == 0 {
 		res.Findings = append(res.Findings, noNSFinding(domain))
