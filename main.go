@@ -19,6 +19,12 @@ import (
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	// Once the first signal cancels ctx, restore the default handlers so a
+	// second signal terminates the process immediately.
+	go func() {
+		<-ctx.Done()
+		stop()
+	}()
 
 	app := cli.New()
 	code := app.Run(ctx, os.Args[1:])

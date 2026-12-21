@@ -100,7 +100,7 @@ func TestCLIScanCleanExitZero(t *testing.T) {
 	if code := app.Run(context.Background(), []string{"clean.test"}); code != 0 {
 		t.Fatalf("exit = %d, want 0\nstdout:\n%s\nstderr:\n%s", code, stdout.String(), stderr.String())
 	}
-	if !strings.Contains(stdout.String(), "clean.test — A+ (100/100)") {
+	if !strings.Contains(stdout.String(), "clean.test · A+ (100/100)") {
 		t.Errorf("stdout missing clean headline:\n%s", stdout.String())
 	}
 	if stderr.Len() != 0 {

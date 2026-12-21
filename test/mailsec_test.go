@@ -101,6 +101,7 @@ func TestMailsecSPFFindings(t *testing.T) {
 		{"no all", []string{"v=spf1 ip4:192.0.2.0/24"}, map[string]finding.Severity{"mailsec.spf_invalid": finding.High, "mailsec.spf_no_all": finding.Medium}},
 		{"multiple", []string{"v=spf1 -all", "v=spf1 ~all"}, map[string]finding.Severity{"mailsec.spf_multiple": finding.High}},
 		{"lookup limit", []string{tooManyIncludes}, map[string]finding.Severity{"mailsec.spf_lookup_limit": finding.High}},
+		{"long but valid", []string{"v=spf1 " + strings.Repeat("ip4:192.0.2.0/24 ", 30) + "-all"}, map[string]finding.Severity{"mailsec.spf_too_long": finding.Low}},
 		{"bad ip4", []string{"v=spf1 ip4:999.1.1.1 -all"}, map[string]finding.Severity{"mailsec.spf_invalid": finding.High}},
 		{"unknown mechanism", []string{"v=spf1 frobnicate -all"}, map[string]finding.Severity{"mailsec.spf_invalid": finding.High}},
 		{"term after all", []string{"v=spf1 -all include:_spf.example.net"}, map[string]finding.Severity{"mailsec.spf_invalid": finding.High}},
@@ -144,6 +145,17 @@ func TestParseSPF(t *testing.T) {
 		}
 		if len(spf.Mechanisms) != 8 {
 			t.Errorf("Mechanisms = %d, want 8", len(spf.Mechanisms))
+		}
+	})
+
+	t.Run("long records are valid", func(t *testing.T) {
+		record := "v=spf1 " + strings.Repeat("ip4:192.0.2.0/24 ", 30) + "-all"
+		if len(record) <= 450 {
+			t.Fatalf("test record length = %d, want > 450", len(record))
+		}
+		spf := mailsec.ParseSPF(record)
+		if !spf.Valid || len(spf.Issues) != 0 {
+			t.Fatalf("RFC 7208 treats the 450-character limit as a SHOULD; got issues %v", spf.Issues)
 		}
 	})
 
@@ -245,6 +257,21 @@ func TestMailsecDMARCFindings(t *testing.T) {
 				t.Errorf("DMARC findings = %v, want %v", gotCodes, tc.want)
 			}
 		})
+	}
+}
+
+func TestMailsecDMARCTabSeparator(t *testing.T) {
+	res := newCleanMailResolver(t)
+	res.txt["_dmarc.example.test"] = []string{"v=DMARC1\t; p=reject; rua=mailto:dmarc@example.test"}
+	got, err := mailChecker(res).Check(context.Background(), "example.test")
+	if err != nil {
+		t.Fatalf("Check: %v", err)
+	}
+	if got.DMARC == nil || !got.DMARC.Valid || got.DMARC.Policy != "reject" {
+		t.Fatalf("tab before the tag separator should parse as a valid record: %+v", got.DMARC)
+	}
+	if f := findCode(got.Findings, "mailsec.dmarc_missing"); f != nil {
+		t.Fatalf("record with tab separator must not be reported missing: %+v", f)
 	}
 }
 
@@ -391,7 +418,7 @@ func TestMailsecDKIM(t *testing.T) {
 		{
 			name:    "revoked key",
 			records: []string{"v=DKIM1; p="},
-			want:    map[string]finding.Severity{"mailsec.dkim_revoked": finding.Medium},
+			want:    map[string]finding.Severity{"mailsec.dkim_revoked": finding.Info, "mailsec.dkim_no_valid_key": finding.Low},
 			wantSel: func(t *testing.T, sel mailsec.DKIMSelector) {
 				if !sel.Revoked || sel.Valid {
 					t.Errorf("unexpected selector: %+v", sel)

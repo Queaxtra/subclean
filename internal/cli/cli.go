@@ -364,7 +364,7 @@ func normalizeDomain(raw string) (string, error) {
 }
 
 func (a *App) printUsage(w io.Writer) {
-	fmt.Fprint(w, `subclean — domain and DNS security hygiene auditor
+	fmt.Fprint(w, `subclean: domain and DNS security hygiene auditor
 
 Usage:
   subclean [flags] <domain>...

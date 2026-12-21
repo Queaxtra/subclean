@@ -152,7 +152,7 @@ func assertTablesAligned(t *testing.T, out string) {
 func TestReportJSON(t *testing.T) {
 	results := []audit.Result{sampleVulnerableResult(), sampleCleanResult(), sampleCanceledResult(), sampleErroredResult()}
 	doc := report.Build("1.2.3", reportNow, 1500*time.Millisecond, results)
-	if doc.Summary.Targets != 4 || doc.Summary.Vulnerable != 1 || doc.Summary.Clean != 1 || doc.Summary.Errored != 2 || doc.Summary.Canceled != 1 {
+	if doc.Summary.Targets != 4 || doc.Summary.Vulnerable != 1 || doc.Summary.Clean != 1 || doc.Summary.Errored != 1 || doc.Summary.Canceled != 1 {
 		t.Errorf("unexpected summary: %+v", doc.Summary)
 	}
 	if doc.Summary.DurationMs != 1500 {
@@ -241,14 +241,14 @@ func TestReportTextSingle(t *testing.T) {
 		"1 vulnerable",
 		"900ms",
 		"2026-12-21 21:00 UTC",
-		"vuln.example.test — F (25/100) — VULNERABLE",
+		"vuln.example.test · F (25/100) · VULNERABLE",
 		"┌", "┬", "┐", "├", "┼", "┤", "└", "┴", "┘", "│",
 		"│ CHECK", "│ STATUS", "│ DETAIL",
 		"Takeover", "FAIL", "CNAME → sub.example.test → unclaimed.vercel-dns.com (Ve…",
 		"SPF", "PASS",
 		"DMARC", "p=none",
 		"DKIM", "google (rsa 2048)",
-		"Zone transfer", "2/2 nameserver(s) answered, AXFR refused",
+		"Zone transfer", "2/2 nameserver(s) answered, no open transfer",
 		"Registration", "expires 2027-01-05 (15 days left), Example Registrar, I…",
 		"Findings:",
 		"CRITICAL", "takeover.fingerprint",
@@ -278,15 +278,15 @@ func TestReportTextBatch(t *testing.T) {
 		"subclean v1.2.3",
 		"4 targets",
 		"1 vulnerable",
-		"2 with check errors",
+		"1 with check errors",
 		"1 canceled",
 		"2.00s",
 		"DOMAIN", "SCORE", "PTS", "CR", "HI", "ME", "LO", "TOP FINDING",
 		"CANCELED",
-		"vuln.example.test — F (25/100) — VULNERABLE",
-		"clean.example.test — A+ (100/100)",
-		"canceled.example.test — CANCELED",
-		"incomplete.example.test — A (97/100) — INCOMPLETE",
+		"vuln.example.test · F (25/100) · VULNERABLE",
+		"clean.example.test · A+ (100/100)",
+		"canceled.example.test · CANCELED",
+		"incomplete.example.test · A (97/100) · INCOMPLETE",
 		"scan was canceled before all checks finished",
 		"Check errors:",
 		"rdap", "rdap: registry unreachable",
@@ -296,7 +296,7 @@ func TestReportTextBatch(t *testing.T) {
 			t.Errorf("batch output missing %q\n---\n%s\n---", want, out)
 		}
 	}
-	if strings.Contains(out, "clean.example.test — A+ (100/100) — VULNERABLE") {
+	if strings.Contains(out, "clean.example.test · A+ (100/100) · VULNERABLE") {
 		t.Error("clean result must not be flagged vulnerable")
 	}
 	if strings.Contains(out, "\x1b") {

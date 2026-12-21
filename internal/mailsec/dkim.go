@@ -212,6 +212,8 @@ func (c *Checker) checkDKIM(ctx context.Context, domain string) (*DKIM, []findin
 	}
 
 	var findings []finding.Finding
+	validKeys := 0
+	invalidKeys := 0
 	for _, sels := range perSelector {
 		for _, sel := range sels {
 			// Echoes of the wildcard record are not real per-selector keys.
@@ -220,12 +222,18 @@ func (c *Checker) checkDKIM(ctx context.Context, domain string) (*DKIM, []findin
 			}
 			out.Selectors = append(out.Selectors, sel)
 			switch {
+			case sel.Valid:
+				validKeys++
+			case !sel.Revoked:
+				invalidKeys++
+			}
+			switch {
 			case sel.Revoked:
 				findings = append(findings, finding.Finding{
 					Code:     "mailsec.dkim_revoked",
-					Severity: finding.Medium,
+					Severity: finding.Info,
 					Title:    fmt.Sprintf("DKIM selector %q is revoked", sel.Selector),
-					Detail:   "The key record has an empty p= tag; mail signed with this selector cannot be verified.",
+					Detail:   "The key record has an empty p= tag (a retired key from selector rotation). This is normal after rotation and only a problem if mail is still signed with it.",
 				})
 			case !sel.Valid:
 				findings = append(findings, finding.Finding{
@@ -250,6 +258,15 @@ func (c *Checker) checkDKIM(ctx context.Context, domain string) (*DKIM, []findin
 				})
 			}
 		}
+	}
+
+	if len(out.Selectors) > 0 && validKeys == 0 && invalidKeys == 0 && (out.Wildcard == nil || !out.Wildcard.Valid) {
+		findings = append(findings, finding.Finding{
+			Code:     "mailsec.dkim_no_valid_key",
+			Severity: finding.Low,
+			Title:    fmt.Sprintf("No usable DKIM key among %d discovered selector(s)", len(out.Selectors)),
+			Detail:   "Every DKIM record found was revoked or invalid; mail may be unsigned or signed with an unpublished selector.",
+		})
 	}
 
 	if wc := out.Wildcard; wc != nil {

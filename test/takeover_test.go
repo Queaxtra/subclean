@@ -41,6 +41,10 @@ func newTakeoverServer(t *testing.T) (*httptest.Server, *http.Client) {
 		case "unclaimed.github.io":
 			w.WriteHeader(http.StatusNotFound)
 			io.WriteString(w, github)
+		case "live404.vercel-dns.com":
+			// A real, deployed Vercel project returning its own 404 page.
+			w.WriteHeader(http.StatusNotFound)
+			io.WriteString(w, "<html><head><title>404: NOT_FOUND</title></head><body><h1>404: NOT_FOUND</h1><p>Code: NOT_FOUND</p></body></html>")
 		case "unclaimed.herokuapp.com":
 			w.WriteHeader(http.StatusNotFound)
 			io.WriteString(w, heroku)
@@ -139,6 +143,27 @@ func TestTakeoverHealthyProvider(t *testing.T) {
 	}
 	if got.Provider != "Vercel" || got.ProbeStatus != 200 {
 		t.Errorf("provider/status = %q/%d, want Vercel/200", got.Provider, got.ProbeStatus)
+	}
+	requireFinding(t, got.Findings, "takeover.provider_cname", finding.Info)
+}
+
+func TestTakeoverLiveVercel404IsNotVulnerable(t *testing.T) {
+	_, client := newTakeoverServer(t)
+	res := newMockResolver()
+	addCNAME(res, "app.example.test", "live404.vercel-dns.com")
+	addCNAME(res, "live404.vercel-dns.com", "")
+	addIP(res, "live404.vercel-dns.com", "203.0.113.21")
+
+	c := &takeover.Checker{Resolver: res, HTTP: client}
+	got, err := c.Check(context.Background(), "app.example.test")
+	if err != nil {
+		t.Fatalf("Check: %v", err)
+	}
+	if got.Vulnerable || got.FingerprintMatched {
+		t.Fatalf("a deployed Vercel site returning 404 must not be flagged as takeover: %+v", got)
+	}
+	if got.ProbeStatus != 404 || got.Provider != "Vercel" {
+		t.Errorf("provider/status = %q/%d, want Vercel/404", got.Provider, got.ProbeStatus)
 	}
 	requireFinding(t, got.Findings, "takeover.provider_cname", finding.Info)
 }

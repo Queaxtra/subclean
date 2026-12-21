@@ -2,8 +2,8 @@
 
 A fast, zero-dependency command-line auditor for domain and DNS security
 hygiene. It checks subdomain takeover exposure, email authentication
-(SPF/DMARC/DKIM), open AXFR zone transfers and domain registration expiry —
-all in one Go binary, with no paid APIs.
+(SPF/DMARC/DKIM), open AXFR zone transfers and domain registration expiry,
+all in one Go binary with no paid APIs.
 
 ## Install
 
@@ -41,7 +41,7 @@ subclean mailsec -selectors google,k1 example.com
 
 | Flag | Default | Description |
 | --- | --- | --- |
-| `-f file` | – | Read targets from a file (`-` for stdin; `#` comments allowed). |
+| `-f file` | none | Read targets from a file (`-` for stdin; `#` comments allowed). |
 | `-c n` | `25` | Maximum concurrent target scans. |
 | `-timeout d` | `15s` | Per-target timeout. |
 | `--json` | `false` | Machine-readable JSON output. |
@@ -55,26 +55,26 @@ or an inconclusive check without a confirmed vulnerability).
 
 ## Features
 
-- **Subdomain takeover** — walks CNAME chains and matches the target against an
+- **Subdomain takeover:** walks CNAME chains and matches the target against an
   embedded table of 16 cloud providers (Vercel, AWS S3, GitHub Pages, Netlify,
   Heroku, CloudFront and more), confirming unclaimed resources with HTTP GET
   fingerprints.
-- **Email authentication** — parses SPF (syntax, qualifiers, 10-lookup limit),
+- **Email authentication:** parses SPF (syntax, qualifiers, 10-lookup limit),
   validates DMARC policy (`reject`/`quarantine` vs `none`) and probes DKIM
   selectors with key validation (RSA/Ed25519, weak or revoked keys, wildcard
   null keys). Subdomains inherit SPF, DMARC and DKIM from their organizational
   domain.
-- **Open AXFR detection** — speaks the DNS wire protocol directly over TCP to
+- **Open AXFR detection:** speaks the DNS wire protocol directly over TCP to
   every authoritative nameserver; no `dig`, no external tools.
-- **Registration audit** — queries official IANA RDAP servers over HTTP/JSON,
+- **Registration audit:** queries official IANA RDAP servers over HTTP/JSON,
   falls back to WHOIS port 43, flags expiry, hold and delete states, and checks
   whether dangling CNAME destination domains are still registered.
-- **Concurrent batch scanning** — bounded worker pool, per-target timeouts,
+- **Concurrent batch scanning:** bounded worker pool, per-target timeouts,
   graceful `SIGINT`/`SIGTERM` cancellation and structured `log/slog` logging.
-- **Clean reports** — high-density monochrome terminal tables and a stable
+- **Clean reports:** high-density monochrome terminal tables and a stable
   `--json` document.
-- **Scoring** — every domain gets a 0–100 score and an A+…F grade derived from
-  distinct findings.
+- **Scoring:** every domain gets a 0-100 score and an A+ to F grade derived
+  from distinct findings.
 
 ## Tests
 
@@ -102,4 +102,4 @@ Please open an issue first for larger changes so the design can be discussed.
 
 ## License
 
-MIT License © 2026 Fatih Yılmaz — see [LICENSE](LICENSE).
+MIT License © 2026 Fatih Yılmaz. See [LICENSE](LICENSE).

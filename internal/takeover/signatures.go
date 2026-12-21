@@ -118,7 +118,6 @@ var DefaultSignatures = []Signature{
 			{Status: 404, BodyContains: "DEPLOYMENT_NOT_FOUND"},
 			{Header: "X-Vercel-Error", HeaderContains: "DEPLOYMENT_NOT_FOUND"},
 			{Status: 404, BodyContains: "The deployment could not be found"},
-			{Status: 404, BodyContains: "404: NOT_FOUND"},
 		},
 	},
 	{

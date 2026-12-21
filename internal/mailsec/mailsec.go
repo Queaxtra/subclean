@@ -126,6 +126,8 @@ func (c *Checker) txtWithFallback(ctx context.Context, host, fallback string, ma
 	return records, host, nil
 }
 
+const maxSPFRecommendedLength = 450
+
 func spfRecords(records []string) []string {
 	var out []string
 	for _, record := range records {
@@ -151,6 +153,14 @@ func evaluateSPF(records []string) (*SPF, []finding.Finding) {
 		return spf, findings
 	case 1:
 		spf := ParseSPF(spfRecords[0])
+		if len(spfRecords[0]) > maxSPFRecommendedLength {
+			findings = append(findings, finding.Finding{
+				Code:     "mailsec.spf_too_long",
+				Severity: finding.Low,
+				Title:    fmt.Sprintf("SPF record is %d characters; RFC 7208 recommends staying under %d", len(spfRecords[0]), maxSPFRecommendedLength),
+				Detail:   "Long records must be split across TXT strings and may hit UDP truncation or strict receiver limits.",
+			})
+		}
 		if spf.Lookups > maxSPFLookups {
 			findings = append(findings, finding.Finding{
 				Code:     "mailsec.spf_lookup_limit",
@@ -216,7 +226,10 @@ func dmarcRecords(records []string) []string {
 	for _, record := range records {
 		trimmed := strings.TrimSpace(record)
 		lower := strings.ToLower(trimmed)
-		if strings.HasPrefix(lower, "v=dmarc1") && (len(trimmed) == len("v=DMARC1") || strings.ContainsRune(" ;", rune(trimmed[len("v=DMARC1")]))) {
+		if !strings.HasPrefix(lower, "v=dmarc1") {
+			continue
+		}
+		if rest := trimmed[len("v=DMARC1"):]; rest == "" || strings.ContainsAny(rest[:1], " \t;") {
 			out = append(out, trimmed)
 		}
 	}

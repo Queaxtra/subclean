@@ -47,7 +47,7 @@ func Build(version string, now time.Time, elapsed time.Duration, results []audit
 		sum.Grades[g] = 0
 	}
 	for _, r := range results {
-		if len(r.Errors) > 0 {
+		if len(r.Errors) > 0 && !r.Canceled {
 			sum.Errored++
 		}
 		switch {

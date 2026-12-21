@@ -31,10 +31,6 @@ func ParseSPF(record string) SPF {
 		spf.Issues = append(spf.Issues, "record must start with v=spf1")
 		return spf
 	}
-	if len(record) > 450 {
-		spf.Issues = append(spf.Issues, fmt.Sprintf("record is %d characters; RFC 7208 limits SPF to 450", len(record)))
-	}
-
 	seenAll := false
 	for _, rawTerm := range fields[1:] {
 		if seenAll {

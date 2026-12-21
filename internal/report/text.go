@@ -85,14 +85,14 @@ func formatDuration(d time.Duration) string {
 
 func resultHeadline(res audit.Result) string {
 	if res.Canceled {
-		return fmt.Sprintf("%s — CANCELED", res.Domain)
+		return fmt.Sprintf("%s · CANCELED", res.Domain)
 	}
-	headline := fmt.Sprintf("%s — %s (%d/100)", res.Domain, res.Score, res.Points)
+	headline := fmt.Sprintf("%s · %s (%d/100)", res.Domain, res.Score, res.Points)
 	switch {
 	case res.Vulnerable:
-		headline += " — VULNERABLE"
+		headline += " · VULNERABLE"
 	case len(res.Errors) > 0:
-		headline += " — INCOMPLETE"
+		headline += " · INCOMPLETE"
 	}
 	return headline
 }
@@ -387,7 +387,7 @@ func zoneXFRRow(res audit.Result) tableRow {
 	if unreachable > 0 {
 		row.status = "WARN"
 	}
-	row.detail = fmt.Sprintf("%d/%d nameserver(s) answered, AXFR refused", reachable, len(z.Nameservers))
+	row.detail = fmt.Sprintf("%d/%d nameserver(s) answered, no open transfer", reachable, len(z.Nameservers))
 	if unreachable > 0 {
 		row.detail = fmt.Sprintf("%d/%d nameserver(s) answered, %d unreachable", reachable, len(z.Nameservers), unreachable)
 	}

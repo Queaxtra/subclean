@@ -386,7 +386,7 @@ var penalties = map[finding.Severity]int{
 	finding.Critical: 50,
 }
 
-// ScorePoints converts findings into a 0–100 hygiene score. Each distinct
+// ScorePoints converts findings into a 0-100 hygiene score. Each distinct
 // finding code is penalized once at its highest severity, so a family of
 // related observations (for example several weak DKIM selectors) counts as one
 // issue rather than compounding without bound.
