@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/queaxtra/subclean/internal/audit"
+	"github.com/queaxtra/subclean/internal/discover"
 )
 
 // GradeOrder is the canonical order of letter grades in summaries.
@@ -79,6 +80,49 @@ func Build(version string, now time.Time, elapsed time.Duration, results []audit
 
 // WriteJSON encodes doc as indented JSON without HTML escaping.
 func WriteJSON(w io.Writer, doc Document) error {
+	enc := json.NewEncoder(w)
+	enc.SetIndent("", "  ")
+	enc.SetEscapeHTML(false)
+	return enc.Encode(doc)
+}
+
+// DiscoverResult is the discovery outcome for one target domain.
+type DiscoverResult struct {
+	Domain     string          `json:"domain"`
+	Source     string          `json:"source,omitempty"`
+	Subdomains []string        `json:"subdomains"`
+	Stats      *discover.Stats `json:"stats,omitempty"`
+	Error      string          `json:"error,omitempty"`
+}
+
+// DiscoverDocument is the top-level JSON payload for the discover command.
+type DiscoverDocument struct {
+	Tool        string           `json:"tool"`
+	Version     string           `json:"version"`
+	GeneratedAt time.Time        `json:"generated_at"`
+	Results     []DiscoverResult `json:"results"`
+}
+
+// BuildDiscover assembles a DiscoverDocument and normalizes nil lists to [].
+func BuildDiscover(version string, now time.Time, results []DiscoverResult) DiscoverDocument {
+	if results == nil {
+		results = []DiscoverResult{}
+	}
+	for i := range results {
+		if results[i].Subdomains == nil {
+			results[i].Subdomains = []string{}
+		}
+	}
+	return DiscoverDocument{
+		Tool:        "subclean",
+		Version:     version,
+		GeneratedAt: now.UTC(),
+		Results:     results,
+	}
+}
+
+// WriteDiscoverJSON encodes doc as indented JSON without HTML escaping.
+func WriteDiscoverJSON(w io.Writer, doc DiscoverDocument) error {
 	enc := json.NewEncoder(w)
 	enc.SetIndent("", "  ")
 	enc.SetEscapeHTML(false)

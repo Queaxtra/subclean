@@ -14,9 +14,11 @@ import (
 	"os"
 	"runtime/debug"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/queaxtra/subclean/internal/audit"
+	"github.com/queaxtra/subclean/internal/discover"
 	"github.com/queaxtra/subclean/internal/report"
 )
 
@@ -103,6 +105,8 @@ func (a *App) Run(ctx context.Context, args []string) int {
 		case "help", "-h", "--help":
 			a.printUsage(a.Stdout)
 			return ExitClean
+		case "discover":
+			return a.runDiscover(ctx, args[1:])
 		}
 	}
 	command := "scan"
@@ -116,32 +120,73 @@ func (a *App) Run(ctx context.Context, args []string) int {
 	return a.runCommand(ctx, command, rest)
 }
 
+type cliFlags struct {
+	file           string
+	concurrency    int
+	timeout        time.Duration
+	jsonOut        bool
+	selectors      string
+	expiryWarn     time.Duration
+	debug          bool
+	discover       bool
+	discoverLimit  int
+	discoverSource string
+}
+
+func (f *cliFlags) bind(fs *flag.FlagSet) {
+	fs.StringVar(&f.file, "f", "", "read targets from file ('-' for stdin)")
+	fs.IntVar(&f.concurrency, "c", 25, "maximum concurrent target scans")
+	fs.DurationVar(&f.timeout, "timeout", 15*time.Second, "per-target timeout")
+	fs.BoolVar(&f.jsonOut, "json", false, "emit machine-readable JSON")
+	fs.StringVar(&f.selectors, "selectors", "", "comma-separated DKIM selectors to probe")
+	fs.DurationVar(&f.expiryWarn, "expiry-warn", 720*time.Hour, "warn when a domain expires within this duration")
+	fs.BoolVar(&f.debug, "debug", false, "write structured debug logs to stderr")
+	fs.BoolVar(&f.discover, "discover", false, "discover subdomains via passive sources and scan them for takeover")
+	fs.IntVar(&f.discoverLimit, "discover-limit", 100, "maximum discovered subdomains per target")
+	fs.StringVar(&f.discoverSource, "discover-source", discover.SourceCRTSh, "passive discovery source: crt.sh, certspotter or all")
+}
+
+func (f *cliFlags) validate(command string) error {
+	switch {
+	case f.concurrency < 1:
+		return errors.New("-c must be at least 1")
+	case f.timeout <= 0:
+		return errors.New("-timeout must be positive")
+	case f.expiryWarn <= 0:
+		return errors.New("-expiry-warn must be positive")
+	case f.discoverLimit < 1:
+		return errors.New("-discover-limit must be at least 1")
+	case !discover.ValidSource(f.discoverSource):
+		return fmt.Errorf("invalid -discover-source %q (want crt.sh, certspotter or all)", f.discoverSource)
+	case command != "discover" && f.discover && command != "scan" && command != "takeover":
+		return errors.New("-discover is only supported with scan and takeover")
+	}
+	return nil
+}
+
+func (a *App) newLogger(debug bool) *slog.Logger {
+	level := slog.LevelError
+	if debug {
+		level = slog.LevelDebug
+	}
+	return slog.New(slog.NewTextHandler(a.Stderr, &slog.HandlerOptions{Level: level}))
+}
+
+func (a *App) newAuditor(opts audit.Options) *audit.Auditor {
+	buildAuditor := a.NewAuditor
+	if buildAuditor == nil {
+		buildAuditor = audit.New
+	}
+	return buildAuditor(opts)
+}
+
 func (a *App) runCommand(ctx context.Context, command string, args []string) int {
 	fs := flag.NewFlagSet("subclean "+command, flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 	fs.Usage = func() {}
 
-	var (
-		file          string
-		concurrency   int
-		timeout       time.Duration
-		jsonOut       bool
-		selectors     string
-		expiryWarn    time.Duration
-		debug         bool
-		discover      bool
-		discoverLimit int
-	)
-	fs.StringVar(&file, "f", "", "read targets from file ('-' for stdin)")
-	fs.IntVar(&concurrency, "c", 25, "maximum concurrent target scans")
-	fs.DurationVar(&timeout, "timeout", 15*time.Second, "per-target timeout")
-	fs.BoolVar(&jsonOut, "json", false, "emit machine-readable JSON")
-	fs.StringVar(&selectors, "selectors", "", "comma-separated DKIM selectors to probe")
-	fs.DurationVar(&expiryWarn, "expiry-warn", 720*time.Hour, "warn when a domain expires within this duration")
-	fs.BoolVar(&debug, "debug", false, "write structured debug logs to stderr")
-	fs.BoolVar(&discover, "discover", false, "discover subdomains via crt.sh and scan them for takeover")
-	fs.IntVar(&discoverLimit, "discover-limit", 100, "maximum discovered subdomains to scan per target")
-
+	var f cliFlags
+	f.bind(fs)
 	if err := fs.Parse(reorderArgs(args)); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			a.printUsage(a.Stdout)
@@ -150,58 +195,36 @@ func (a *App) runCommand(ctx context.Context, command string, args []string) int
 		fmt.Fprintf(a.Stderr, "subclean: %v\nRun 'subclean help' for usage.\n", err)
 		return ExitError
 	}
-
-	switch {
-	case concurrency < 1:
-		fmt.Fprintln(a.Stderr, "subclean: -c must be at least 1")
-		return ExitError
-	case timeout <= 0:
-		fmt.Fprintln(a.Stderr, "subclean: -timeout must be positive")
-		return ExitError
-	case expiryWarn <= 0:
-		fmt.Fprintln(a.Stderr, "subclean: -expiry-warn must be positive")
-		return ExitError
-	case discoverLimit < 1:
-		fmt.Fprintln(a.Stderr, "subclean: -discover-limit must be at least 1")
-		return ExitError
-	case discover && command != "scan" && command != "takeover":
-		fmt.Fprintln(a.Stderr, "subclean: -discover is only supported with scan and takeover")
+	if err := f.validate(command); err != nil {
+		fmt.Fprintf(a.Stderr, "subclean: %v\n", err)
 		return ExitError
 	}
 
-	domains, err := a.collectTargets(fs.Args(), file)
+	domains, err := a.collectTargets(fs.Args(), f.file)
 	if err != nil {
 		fmt.Fprintf(a.Stderr, "subclean: %v\n", err)
 		return ExitError
 	}
 
-	level := slog.LevelError
-	if debug {
-		level = slog.LevelDebug
-	}
-	logger := slog.New(slog.NewTextHandler(a.Stderr, &slog.HandlerOptions{Level: level}))
-
+	logger := a.newLogger(f.debug)
 	opts := audit.Options{
-		Checks:        commandChecks[command],
-		Timeout:       timeout,
-		ExpiryWarn:    expiryWarn,
-		DKIMSelectors: parseSelectors(selectors),
-		Logger:        logger,
-		Discover:      discover,
-		DiscoverLimit: discoverLimit,
+		Checks:         commandChecks[command],
+		Timeout:        f.timeout,
+		ExpiryWarn:     f.expiryWarn,
+		DKIMSelectors:  parseSelectors(f.selectors),
+		Logger:         logger,
+		Discover:       f.discover,
+		DiscoverLimit:  f.discoverLimit,
+		DiscoverSource: f.discoverSource,
 	}
-	buildAuditor := a.NewAuditor
-	if buildAuditor == nil {
-		buildAuditor = audit.New
-	}
-	auditor := buildAuditor(opts)
+	auditor := a.newAuditor(opts)
 
 	started := time.Now()
-	results := auditor.AuditAll(ctx, domains, concurrency)
+	results := auditor.AuditAll(ctx, domains, f.concurrency)
 	elapsed := time.Since(started)
 
 	doc := report.Build(a.Version, a.Now(), elapsed, results)
-	if jsonOut {
+	if f.jsonOut {
 		err = report.WriteJSON(a.Stdout, doc)
 	} else {
 		err = report.WriteText(a.Stdout, doc)
@@ -227,15 +250,143 @@ func (a *App) runCommand(ctx context.Context, command string, args []string) int
 	return ExitClean
 }
 
+type discoverEntry struct {
+	result *discover.Result
+	err    error
+}
+
+func (a *App) runDiscover(ctx context.Context, args []string) int {
+	fs := flag.NewFlagSet("subclean discover", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	fs.Usage = func() {}
+
+	var f cliFlags
+	f.bind(fs)
+	if err := fs.Parse(reorderArgs(args)); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			a.printUsage(a.Stdout)
+			return ExitClean
+		}
+		fmt.Fprintf(a.Stderr, "subclean: %v\nRun 'subclean help' for usage.\n", err)
+		return ExitError
+	}
+	if err := f.validate("discover"); err != nil {
+		fmt.Fprintf(a.Stderr, "subclean: %v\n", err)
+		return ExitError
+	}
+
+	domains, err := a.collectTargets(fs.Args(), f.file)
+	if err != nil {
+		fmt.Fprintf(a.Stderr, "subclean: %v\n", err)
+		return ExitError
+	}
+
+	opts := audit.Options{
+		Timeout:        f.timeout,
+		Logger:         a.newLogger(f.debug),
+		DiscoverLimit:  f.discoverLimit,
+		DiscoverSource: f.discoverSource,
+	}
+	auditor := a.newAuditor(opts)
+	entries := a.discoverAll(ctx, auditor, domains, f.concurrency)
+
+	if f.jsonOut {
+		results := make([]report.DiscoverResult, len(entries))
+		for i, e := range entries {
+			r := report.DiscoverResult{Domain: domains[i], Subdomains: []string{}}
+			if e.result != nil {
+				r.Source = e.result.Source
+				r.Subdomains = e.result.Subdomains
+				stats := e.result.Stats
+				r.Stats = &stats
+			}
+			if e.err != nil {
+				r.Error = e.err.Error()
+			}
+			results[i] = r
+		}
+		doc := report.BuildDiscover(a.Version, a.Now(), results)
+		if err := report.WriteDiscoverJSON(a.Stdout, doc); err != nil {
+			fmt.Fprintf(a.Stderr, "subclean: write report: %v\n", err)
+			return ExitError
+		}
+	} else {
+		seen := make(map[string]bool)
+		for _, e := range entries {
+			if e.result == nil {
+				continue
+			}
+			for _, host := range e.result.Subdomains {
+				if seen[host] {
+					continue
+				}
+				seen[host] = true
+				fmt.Fprintln(a.Stdout, host)
+			}
+		}
+	}
+
+	if ctx.Err() != nil {
+		fmt.Fprintln(a.Stderr, "subclean: interrupted; scan canceled")
+		return ExitError
+	}
+	failed := false
+	for i, e := range entries {
+		if e.err != nil {
+			failed = true
+			fmt.Fprintf(a.Stderr, "subclean: discover %s: %v\n", domains[i], e.err)
+		}
+	}
+	if failed {
+		return ExitError
+	}
+	return ExitClean
+}
+
+func (a *App) discoverAll(ctx context.Context, auditor *audit.Auditor, domains []string, concurrency int) []discoverEntry {
+	entries := make([]discoverEntry, len(domains))
+	workers := min(max(concurrency, 1), len(domains))
+	if workers == 0 {
+		return entries
+	}
+	jobs := make(chan int)
+	var wg sync.WaitGroup
+	for range workers {
+		wg.Go(func() {
+			for i := range jobs {
+				res, err := auditor.Discover(ctx, domains[i])
+				entries[i] = discoverEntry{result: res, err: err}
+			}
+		})
+	}
+dispatch:
+	for i := range domains {
+		select {
+		case jobs <- i:
+		case <-ctx.Done():
+			break dispatch
+		}
+	}
+	close(jobs)
+	wg.Wait()
+	for i := range entries {
+		if entries[i].result == nil && entries[i].err == nil {
+			entries[i].err = ctx.Err()
+		}
+	}
+	return entries
+}
+
 // valueFlags are the flags that consume a separate value argument; they must
 // stay paired with their value when arguments are reordered.
 var valueFlags = map[string]bool{
-	"f":              true,
-	"c":              true,
-	"timeout":        true,
-	"selectors":      true,
-	"expiry-warn":    true,
-	"discover-limit": true,
+	"f":               true,
+	"c":               true,
+	"timeout":         true,
+	"selectors":       true,
+	"expiry-warn":     true,
+	"discover-limit":  true,
+	"discover-source": true,
 }
 
 // reorderArgs moves flag arguments ahead of positional target domains so
@@ -430,6 +581,7 @@ Usage:
   subclean [flags] <domain>...
   subclean <command> [flags] [domain...]
   subclean < targets.txt
+  subclean discover [flags] <domain>...
 
 Commands:
   scan      Full audit (default): takeover, email auth, zone transfer, registration
@@ -437,6 +589,7 @@ Commands:
   mailsec   SPF syntax/qualifiers, DMARC policy and DKIM key checks
   zonexfr   Open AXFR zone transfer probe against authoritative nameservers
   rdap      Registration status and expiry via RDAP (WHOIS fallback)
+  discover  List subdomains discovered from passive certificate transparency sources
   version   Print the version
   help      Show this help
 
@@ -447,9 +600,11 @@ Flags:
   -json          Emit machine-readable JSON
   -selectors s   Comma-separated DKIM selectors to probe (default: common set)
   -expiry-warn d Warn when a registration expires within d (default 720h)
-  -discover      Discover subdomains via crt.sh and scan them for takeover
+  -discover      Discover subdomains via passive sources and scan them for takeover
   -discover-limit n
-                 Maximum discovered subdomains to scan per target (default 100)
+                 Maximum discovered subdomains per target (default 100)
+  -discover-source s
+                 Passive source: crt.sh (default), certspotter or all
   -debug         Write structured debug logs to stderr
 
 Exit codes:

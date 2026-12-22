@@ -66,6 +66,12 @@ type Options struct {
 	DiscoverLimit int
 	// CRTShURL overrides the crt.sh base URL used for discovery.
 	CRTShURL string
+	// CertSpotterURL overrides the Cert Spotter base URL used for discovery.
+	CertSpotterURL string
+	// DiscoverSource selects passive sources: crt.sh (default), certspotter or all.
+	DiscoverSource string
+	// DiscoverRetryDelay overrides the delay between discovery retries.
+	DiscoverRetryDelay time.Duration
 	// WhoisDial overrides the dialer used for WHOIS port 43 fallback.
 	WhoisDial func(ctx context.Context, network, addr string) (net.Conn, error)
 	// Now overrides the clock used for RDAP expiry assessment (tests set it
@@ -172,9 +178,12 @@ func New(opts Options) *Auditor {
 		discover:      opts.Discover && slices.Contains(checks, CheckTakeover),
 		discoverLimit: max(opts.DiscoverLimit, 0),
 		discoverer: &discover.Checker{
-			HTTP:    httpClient,
-			BaseURL: opts.CRTShURL,
-			Logger:  logger,
+			HTTP:           httpClient,
+			BaseURL:        opts.CRTShURL,
+			CertSpotterURL: opts.CertSpotterURL,
+			Source:         opts.DiscoverSource,
+			RetryDelay:     opts.DiscoverRetryDelay,
+			Logger:         logger,
 		},
 	}
 	a.rdapActive = slices.Contains(checks, CheckRDAP)
@@ -206,6 +215,29 @@ func (a *Auditor) enabled(check string) bool {
 // Checks returns the check names this Auditor runs.
 func (a *Auditor) Checks() []string {
 	return slices.Clone(a.checks)
+}
+
+// Discover runs passive subdomain discovery for one domain under the per-domain
+// timeout and applies the configured discovery limit.
+func (a *Auditor) Discover(ctx context.Context, domain string) (*discover.Result, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	tctx, cancel := context.WithTimeout(ctx, a.timeout)
+	defer cancel()
+	res, err := a.discoverer.Discover(tctx, domain)
+	if err != nil {
+		return nil, err
+	}
+	a.applyDiscoverLimit(res)
+	return res, nil
+}
+
+func (a *Auditor) applyDiscoverLimit(res *discover.Result) {
+	if a.discoverLimit > 0 && len(res.Subdomains) > a.discoverLimit {
+		res.Subdomains = res.Subdomains[:a.discoverLimit]
+		res.Stats.Accepted = len(res.Subdomains)
+	}
 }
 
 // Audit runs the enabled checks for one domain concurrently under a per-domain
@@ -280,9 +312,7 @@ func (a *Auditor) Audit(ctx context.Context, domain string) Result {
 				recordErr("discover", err)
 				return
 			}
-			if a.discoverLimit > 0 && len(r.Subdomains) > a.discoverLimit {
-				r.Subdomains = r.Subdomains[:a.discoverLimit]
-			}
+			a.applyDiscoverLimit(r)
 			mu.Lock()
 			res.Discovery = r
 			mu.Unlock()

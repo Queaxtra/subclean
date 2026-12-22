@@ -1,0 +1,10 @@
+[
+  {
+    "id": "1",
+    "dns_names": ["www.example.test", "*.example.test"]
+  },
+  {
+    "id": "2",
+    "dns_names": ["mail.example.test", "other.test"]
+  }
+]

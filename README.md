@@ -31,14 +31,16 @@ subclean < targets.txt
 ```
 
 Commands: `scan` (default), `takeover`, `mailsec`, `zonexfr`, `rdap`,
-`version`, `help`.
+`discover`, `version`, `help`.
 
 ```sh
 subclean example.com                  # full audit
 subclean -f targets.txt -c 50 --json  # batch scan, 50 workers, JSON output
 cat domains.txt | subclean -json      # read targets from stdin
 subclean mailsec -selectors google,k1 example.com
-subclean -discover -f targets.txt     # discover subdomains via crt.sh, scan them for takeover
+subclean discover example.com         # list subdomains from passive sources
+subclean discover -discover-source all -json example.com
+subclean -discover -f targets.txt     # discover subdomains, scan them for takeover
 ```
 
 | Flag | Default | Description |
@@ -49,13 +51,15 @@ subclean -discover -f targets.txt     # discover subdomains via crt.sh, scan the
 | `--json` | `false` | Machine-readable JSON output. |
 | `-selectors s` | common set | Comma-separated DKIM selectors to probe. |
 | `-expiry-warn d` | `720h` | Flag registrations expiring within this duration. |
-| `-discover` | `false` | Discover subdomains via crt.sh and scan them for takeover (`scan`/`takeover` only). |
-| `-discover-limit n` | `100` | Maximum discovered subdomains scanned per target. |
-| `-debug` | `false` | Structured debug logs on stderr. |
+| `-discover` | `false` | Discover subdomains via passive sources and scan them for takeover (`scan`/`takeover` only). |
+| `-discover-limit n` | `100` | Maximum discovered subdomains per target. |
+| `-discover-source s` | `crt.sh` | Passive source: `crt.sh`, `certspotter` or `all`. |
+| `-debug` | `false` | Structured debug logs on stderr (includes discovery stats). |
 
-Exit codes: `0` clean, `1` vulnerabilities detected (at least one high or
-critical finding), `2` execution error (bad usage, I/O failure, interruption,
-or an inconclusive check without a confirmed vulnerability).
+Exit codes: `0` clean/success, `1` vulnerabilities detected (at least one high
+or critical finding), `2` execution error (bad usage, I/O failure, interruption,
+or an inconclusive check without a confirmed vulnerability). The `discover`
+command uses `0` on success and `2` on failure.
 
 ## Features
 
@@ -63,11 +67,15 @@ or an inconclusive check without a confirmed vulnerability).
   embedded table of 31 cloud providers (Vercel, AWS S3, GitHub Pages, Netlify,
   Heroku, CloudFront, Bitbucket, Ghost and more), confirming unclaimed
   resources with HTTP GET fingerprints.
-- **Passive subdomain discovery:** with `-discover`, queries crt.sh
-  certificate transparency logs for each target, filters and deduplicates
-  in-scope subdomains, and runs a takeover scan on every discovered host that
-  was not already a target. Works with positional targets, `-f` files and
-  stdin lists; raise `-timeout` for slow crt.sh responses.
+- **Passive subdomain discovery:** queries crt.sh and/or Cert Spotter
+  certificate transparency logs, retries transient 5xx/429 and network errors,
+  filters and deduplicates in-scope subdomains, and tracks raw, accepted,
+  duplicate, apex, out-of-scope and invalid name counts. Use
+  `subclean discover example.com` for a plain/JSON subdomain list, or
+  `-discover` to run a takeover scan on every discovered host that was not
+  already a target. Works with positional targets, `-f` files, stdin lists and
+  `-discover-source crt.sh|certspotter|all`; `-debug` prints the filtered-name
+  summary.
 - **Email authentication:** parses SPF (syntax, qualifiers, 10-lookup limit),
   validates DMARC policy (`reject`/`quarantine` vs `none`) and probes DKIM
   selectors with key validation (RSA/Ed25519, weak or revoked keys, wildcard

@@ -27,6 +27,7 @@ type testWorld struct {
 	openZoneAddr string // open AXFR responder
 	rdapExtra    map[string]http.HandlerFunc
 	crtExtra     map[string]http.HandlerFunc
+	certExtra    map[string]http.HandlerFunc
 }
 
 func newTestWorld(t *testing.T) *testWorld {
@@ -35,6 +36,7 @@ func newTestWorld(t *testing.T) *testWorld {
 		res:       newMockResolver(),
 		rdapExtra: make(map[string]http.HandlerFunc),
 		crtExtra:  make(map[string]http.HandlerFunc),
+		certExtra: make(map[string]http.HandlerFunc),
 	}
 	vercel := fixture(t, "vercel_404.html")
 	github := fixture(t, "github_pages_404.html")
@@ -49,6 +51,15 @@ func newTestWorld(t *testing.T) *testWorld {
 	mux.HandleFunc("/crt.sh", func(wr http.ResponseWriter, r *http.Request) {
 		domain := strings.TrimPrefix(r.URL.Query().Get("q"), "%.")
 		if handler, ok := w.crtExtra[domain]; ok {
+			handler(wr, r)
+			return
+		}
+		wr.Header().Set("Content-Type", "application/json")
+		io.WriteString(wr, "[]")
+	})
+	mux.HandleFunc("/v1/issuances", func(wr http.ResponseWriter, r *http.Request) {
+		domain := r.URL.Query().Get("domain")
+		if handler, ok := w.certExtra[domain]; ok {
 			handler(wr, r)
 			return
 		}
@@ -135,13 +146,15 @@ func (w *testWorld) dialMap() map[string]string {
 
 func (w *testWorld) auditOptions() audit.Options {
 	return audit.Options{
-		Resolver:         w.res,
-		HTTP:             w.client,
-		RDAPBootstrapURL: w.srv.URL + "/bootstrap/dns.json",
-		CRTShURL:         w.srv.URL + "/crt.sh",
-		ZoneDial:         mappedDial(w.dialMap()),
-		Now:              func() time.Time { return worldNow },
-		Timeout:          5 * time.Second,
+		Resolver:           w.res,
+		HTTP:               w.client,
+		RDAPBootstrapURL:   w.srv.URL + "/bootstrap/dns.json",
+		CRTShURL:           w.srv.URL + "/crt.sh",
+		CertSpotterURL:     w.srv.URL,
+		DiscoverRetryDelay: time.Millisecond,
+		ZoneDial:           mappedDial(w.dialMap()),
+		Now:                func() time.Time { return worldNow },
+		Timeout:            5 * time.Second,
 	}
 }
 

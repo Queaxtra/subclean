@@ -2,16 +2,20 @@ package test
 
 import (
 	"context"
+	"encoding/json"
 	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/queaxtra/subclean/internal/discover"
 	"github.com/queaxtra/subclean/internal/finding"
+	"github.com/queaxtra/subclean/internal/report"
 )
 
 func TestDiscoverFiltersAndDeduplicates(t *testing.T) {
@@ -38,6 +42,200 @@ func TestDiscoverFiltersAndDeduplicates(t *testing.T) {
 	if !reflect.DeepEqual(res.Subdomains, want) {
 		t.Errorf("subdomains = %v, want %v", res.Subdomains, want)
 	}
+	wantStats := discover.Stats{RawNames: 9, Accepted: 4, Duplicates: 2, Apex: 1, OutOfScope: 1, Invalid: 1}
+	if res.Stats != wantStats {
+		t.Errorf("stats = %+v, want %+v", res.Stats, wantStats)
+	}
+}
+
+func TestDiscoverRetry(t *testing.T) {
+	t.Run("retries 502 then succeeds", func(t *testing.T) {
+		var attempts atomic.Int32
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if attempts.Add(1) < 3 {
+				w.WriteHeader(http.StatusBadGateway)
+				return
+			}
+			io.WriteString(w, fixture(t, "crt_example.json"))
+		}))
+		defer srv.Close()
+		c := &discover.Checker{HTTP: srv.Client(), BaseURL: srv.URL, Retries: 2, RetryDelay: time.Millisecond}
+		res, err := c.Discover(context.Background(), "example.test")
+		if err != nil {
+			t.Fatalf("Discover: %v", err)
+		}
+		if got := attempts.Load(); got != 3 {
+			t.Errorf("attempts = %d, want 3", got)
+		}
+		if len(res.Subdomains) != 4 {
+			t.Errorf("subdomains = %v, want 4", res.Subdomains)
+		}
+	})
+
+	t.Run("retries transport error", func(t *testing.T) {
+		var attempts atomic.Int32
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if attempts.Add(1) == 1 {
+				panic(http.ErrAbortHandler)
+			}
+			io.WriteString(w, `[{"name_value":"api.example.test"}]`)
+		}))
+		defer srv.Close()
+		c := &discover.Checker{HTTP: srv.Client(), BaseURL: srv.URL, Retries: 1, RetryDelay: time.Millisecond}
+		res, err := c.Discover(context.Background(), "example.test")
+		if err != nil {
+			t.Fatalf("Discover: %v", err)
+		}
+		if got := attempts.Load(); got != 2 {
+			t.Errorf("attempts = %d, want 2", got)
+		}
+		if !reflect.DeepEqual(res.Subdomains, []string{"api.example.test"}) {
+			t.Errorf("subdomains = %v", res.Subdomains)
+		}
+	})
+
+	t.Run("does not retry 404", func(t *testing.T) {
+		var attempts atomic.Int32
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			attempts.Add(1)
+			w.WriteHeader(http.StatusNotFound)
+		}))
+		defer srv.Close()
+		c := &discover.Checker{HTTP: srv.Client(), BaseURL: srv.URL, Retries: 2, RetryDelay: time.Millisecond}
+		if _, err := c.Discover(context.Background(), "example.test"); err == nil || !strings.Contains(err.Error(), "404") {
+			t.Fatalf("err = %v, want 404 error", err)
+		}
+		if got := attempts.Load(); got != 1 {
+			t.Errorf("attempts = %d, want 1", got)
+		}
+	})
+
+	t.Run("exhausts retries", func(t *testing.T) {
+		var attempts atomic.Int32
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			attempts.Add(1)
+			w.WriteHeader(http.StatusServiceUnavailable)
+		}))
+		defer srv.Close()
+		c := &discover.Checker{HTTP: srv.Client(), BaseURL: srv.URL, Retries: 1, RetryDelay: time.Millisecond}
+		if _, err := c.Discover(context.Background(), "example.test"); err == nil || !strings.Contains(err.Error(), "503") {
+			t.Fatalf("err = %v, want 503 error", err)
+		}
+		if got := attempts.Load(); got != 2 {
+			t.Errorf("attempts = %d, want 2", got)
+		}
+	})
+}
+
+func TestDiscoverCertSpotter(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/issuances" {
+			t.Errorf("path = %q, want /v1/issuances", r.URL.Path)
+		}
+		q := r.URL.Query()
+		if q.Get("domain") != "example.test" || q.Get("include_subdomains") != "true" || q.Get("expand") != "dns_names" {
+			t.Errorf("unexpected query: %s", r.URL.RawQuery)
+		}
+		io.WriteString(w, fixture(t, "certspotter_example.json"))
+	}))
+	defer srv.Close()
+
+	c := &discover.Checker{HTTP: srv.Client(), CertSpotterURL: srv.URL, Source: discover.SourceCertSpotter}
+	res, err := c.Discover(context.Background(), "example.test")
+	if err != nil {
+		t.Fatalf("Discover: %v", err)
+	}
+	if res.Source != discover.SourceCertSpotter {
+		t.Errorf("source = %q, want certspotter", res.Source)
+	}
+	want := []string{"mail.example.test", "www.example.test"}
+	if !reflect.DeepEqual(res.Subdomains, want) {
+		t.Errorf("subdomains = %v, want %v", res.Subdomains, want)
+	}
+	wantStats := discover.Stats{RawNames: 4, Accepted: 2, Apex: 1, OutOfScope: 1}
+	if res.Stats != wantStats {
+		t.Errorf("stats = %+v, want %+v", res.Stats, wantStats)
+	}
+}
+
+func TestDiscoverAllSources(t *testing.T) {
+	newServer := func(crtOK, certOK bool) *httptest.Server {
+		return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/crt.sh":
+				if !crtOK {
+					w.WriteHeader(http.StatusBadGateway)
+					return
+				}
+				io.WriteString(w, `[{"name_value":"www.example.test"}]`)
+			case "/v1/issuances":
+				if !certOK {
+					w.WriteHeader(http.StatusServiceUnavailable)
+					return
+				}
+				io.WriteString(w, `[{"dns_names":["api.example.test","www.example.test"]}]`)
+			default:
+				w.WriteHeader(http.StatusNotFound)
+			}
+		}))
+	}
+
+	t.Run("merges deduplicated results", func(t *testing.T) {
+		srv := newServer(true, true)
+		defer srv.Close()
+		c := &discover.Checker{
+			HTTP: srv.Client(), BaseURL: srv.URL + "/crt.sh", CertSpotterURL: srv.URL,
+			Source: discover.SourceAll, RetryDelay: time.Millisecond,
+		}
+		res, err := c.Discover(context.Background(), "example.test")
+		if err != nil {
+			t.Fatalf("Discover: %v", err)
+		}
+		if res.Source != "crt.sh+certspotter" {
+			t.Errorf("source = %q, want crt.sh+certspotter", res.Source)
+		}
+		if want := []string{"api.example.test", "www.example.test"}; !reflect.DeepEqual(res.Subdomains, want) {
+			t.Errorf("subdomains = %v, want %v", res.Subdomains, want)
+		}
+		if res.Stats.Duplicates != 1 {
+			t.Errorf("duplicates = %d, want 1", res.Stats.Duplicates)
+		}
+	})
+
+	t.Run("partial success", func(t *testing.T) {
+		srv := newServer(false, true)
+		defer srv.Close()
+		c := &discover.Checker{
+			HTTP: srv.Client(), BaseURL: srv.URL + "/crt.sh", CertSpotterURL: srv.URL,
+			Source: discover.SourceAll, RetryDelay: time.Millisecond,
+		}
+		res, err := c.Discover(context.Background(), "example.test")
+		if err != nil {
+			t.Fatalf("Discover: %v (partial success must not fail)", err)
+		}
+		if res.Source != discover.SourceCertSpotter {
+			t.Errorf("source = %q, want certspotter", res.Source)
+		}
+		if want := []string{"api.example.test", "www.example.test"}; !reflect.DeepEqual(res.Subdomains, want) {
+			t.Errorf("subdomains = %v, want %v", res.Subdomains, want)
+		}
+	})
+
+	t.Run("all sources fail", func(t *testing.T) {
+		srv := newServer(false, false)
+		defer srv.Close()
+		c := &discover.Checker{
+			HTTP: srv.Client(), BaseURL: srv.URL + "/crt.sh", CertSpotterURL: srv.URL,
+			Source: discover.SourceAll, Retries: 1, RetryDelay: time.Millisecond,
+		}
+		_, err := c.Discover(context.Background(), "example.test")
+		if err == nil {
+			t.Fatal("expected combined error")
+		}
+		if !strings.Contains(err.Error(), "crt.sh") || !strings.Contains(err.Error(), "certspotter") {
+			t.Errorf("err = %v, want both source failures", err)
+		}
+	})
 }
 
 func TestDiscoverErrors(t *testing.T) {
@@ -46,7 +244,7 @@ func TestDiscoverErrors(t *testing.T) {
 			w.WriteHeader(http.StatusServiceUnavailable)
 		}))
 		defer srv.Close()
-		c := &discover.Checker{HTTP: srv.Client(), BaseURL: srv.URL}
+		c := &discover.Checker{HTTP: srv.Client(), BaseURL: srv.URL, RetryDelay: time.Millisecond}
 		if _, err := c.Discover(context.Background(), "example.test"); err == nil || !strings.Contains(err.Error(), "503") {
 			t.Errorf("err = %v, want HTTP 503 error", err)
 		}
@@ -205,4 +403,200 @@ func TestCLIDiscoverErrors(t *testing.T) {
 			t.Errorf("stdout = %q, want empty", stdout.String())
 		}
 	})
+}
+
+func TestCLIDiscoverCommand(t *testing.T) {
+	w := newTestWorld(t)
+	w.crtExtra["example.test"] = func(wr http.ResponseWriter, r *http.Request) {
+		io.WriteString(wr, fixture(t, "crt_example.json"))
+	}
+
+	app, stdout, stderr := newCLIApp(t, w, "", nil)
+	if code := app.Run(context.Background(), []string{"discover", "example.test"}); code != 0 {
+		t.Fatalf("exit = %d, want 0 (stderr: %s)", code, stderr.String())
+	}
+	wantOut := "api.example.test\ncdn.example.test\ndev.example.test\nwww.example.test\n"
+	if stdout.String() != wantOut {
+		t.Errorf("stdout = %q, want %q", stdout.String(), wantOut)
+	}
+	if stderr.Len() != 0 {
+		t.Errorf("stderr = %q, want empty", stderr.String())
+	}
+
+	app, stdout, stderr = newCLIApp(t, w, "", nil)
+	if code := app.Run(context.Background(), []string{"discover", "-json", "example.test"}); code != 0 {
+		t.Fatalf("json exit = %d, want 0 (stderr: %s)", code, stderr.String())
+	}
+	var doc report.DiscoverDocument
+	if err := json.Unmarshal(stdout.Bytes(), &doc); err != nil {
+		t.Fatalf("invalid discover JSON: %v\n%s", err, stdout.String())
+	}
+	if doc.Tool != "subclean" || doc.Version != "1.2.3" || !doc.GeneratedAt.Equal(reportNow) {
+		t.Errorf("unexpected document metadata: %+v", doc)
+	}
+	if len(doc.Results) != 1 {
+		t.Fatalf("results = %+v", doc.Results)
+	}
+	res := doc.Results[0]
+	if res.Domain != "example.test" || res.Source != "crt.sh" || res.Error != "" {
+		t.Errorf("unexpected result metadata: %+v", res)
+	}
+	if !reflect.DeepEqual(res.Subdomains, []string{"api.example.test", "cdn.example.test", "dev.example.test", "www.example.test"}) {
+		t.Errorf("subdomains = %v", res.Subdomains)
+	}
+	if res.Stats == nil || res.Stats.RawNames != 9 || res.Stats.Accepted != 4 || res.Stats.Duplicates != 2 {
+		t.Errorf("stats = %+v", res.Stats)
+	}
+}
+
+func TestCLIDiscoverCommandSources(t *testing.T) {
+	w := newTestWorld(t)
+	w.crtExtra["example.test"] = func(wr http.ResponseWriter, r *http.Request) {
+		wr.WriteHeader(http.StatusBadGateway)
+	}
+	w.certExtra["example.test"] = func(wr http.ResponseWriter, r *http.Request) {
+		io.WriteString(wr, fixture(t, "certspotter_example.json"))
+	}
+
+	t.Run("certspotter", func(t *testing.T) {
+		app, stdout, stderr := newCLIApp(t, w, "", nil)
+		code := app.Run(context.Background(), []string{"discover", "-discover-source", "certspotter", "example.test"})
+		if code != 0 {
+			t.Fatalf("exit = %d, want 0 (stderr: %s)", code, stderr.String())
+		}
+		if out := stdout.String(); out != "mail.example.test\nwww.example.test\n" {
+			t.Errorf("stdout = %q", out)
+		}
+	})
+
+	t.Run("all falls back when crt.sh fails", func(t *testing.T) {
+		app, stdout, stderr := newCLIApp(t, w, "", nil)
+		code := app.Run(context.Background(), []string{"discover", "-discover-source", "all", "-json", "example.test"})
+		if code != 0 {
+			t.Fatalf("exit = %d, want 0 (stderr: %s)", code, stderr.String())
+		}
+		var doc report.DiscoverDocument
+		if err := json.Unmarshal(stdout.Bytes(), &doc); err != nil {
+			t.Fatalf("invalid discover JSON: %v", err)
+		}
+		res := doc.Results[0]
+		if res.Source != "certspotter" || res.Error != "" {
+			t.Errorf("result = %+v, want certspotter fallback", res)
+		}
+		if !reflect.DeepEqual(res.Subdomains, []string{"mail.example.test", "www.example.test"}) {
+			t.Errorf("subdomains = %v", res.Subdomains)
+		}
+	})
+}
+
+func TestCLIDiscoverCommandRetry(t *testing.T) {
+	w := newTestWorld(t)
+	var attempts atomic.Int32
+	w.crtExtra["example.test"] = func(wr http.ResponseWriter, r *http.Request) {
+		if attempts.Add(1) < 3 {
+			wr.WriteHeader(http.StatusBadGateway)
+			return
+		}
+		io.WriteString(wr, fixture(t, "crt_example.json"))
+	}
+
+	app, stdout, stderr := newCLIApp(t, w, "", nil)
+	if code := app.Run(context.Background(), []string{"discover", "example.test"}); code != 0 {
+		t.Fatalf("exit = %d, want 0 (stderr: %s)", code, stderr.String())
+	}
+	if got := attempts.Load(); got != 3 {
+		t.Errorf("attempts = %d, want 3", got)
+	}
+	if !strings.Contains(stdout.String(), "www.example.test") {
+		t.Errorf("stdout = %q", stdout.String())
+	}
+}
+
+func TestCLIDiscoverCommandErrorsAndDebug(t *testing.T) {
+	t.Run("invalid source", func(t *testing.T) {
+		w := newTestWorld(t)
+		app, stdout, stderr := newCLIApp(t, w, "", nil)
+		if code := app.Run(context.Background(), []string{"discover", "-discover-source", "bogus", "example.test"}); code != 2 {
+			t.Errorf("exit = %d, want 2", code)
+		}
+		if !strings.Contains(stderr.String(), "invalid -discover-source") {
+			t.Errorf("stderr = %q", stderr.String())
+		}
+		if stdout.Len() != 0 {
+			t.Errorf("stdout = %q, want empty", stdout.String())
+		}
+	})
+
+	t.Run("source failure", func(t *testing.T) {
+		w := newTestWorld(t)
+		w.crtExtra["example.test"] = func(wr http.ResponseWriter, r *http.Request) {
+			wr.WriteHeader(http.StatusServiceUnavailable)
+		}
+		app, stdout, stderr := newCLIApp(t, w, "", nil)
+		if code := app.Run(context.Background(), []string{"discover", "-json", "example.test"}); code != 2 {
+			t.Fatalf("exit = %d, want 2", code)
+		}
+		var doc report.DiscoverDocument
+		if err := json.Unmarshal(stdout.Bytes(), &doc); err != nil {
+			t.Fatalf("invalid discover JSON: %v", err)
+		}
+		if len(doc.Results) != 1 || !strings.Contains(doc.Results[0].Error, "503") {
+			t.Errorf("results = %+v, want source error", doc.Results)
+		}
+		if !strings.Contains(stderr.String(), "subclean: discover example.test:") {
+			t.Errorf("stderr = %q", stderr.String())
+		}
+	})
+
+	t.Run("debug summary", func(t *testing.T) {
+		w := newTestWorld(t)
+		w.crtExtra["example.test"] = func(wr http.ResponseWriter, r *http.Request) {
+			io.WriteString(wr, fixture(t, "crt_example.json"))
+		}
+		app, _, stderr := newCLIApp(t, w, "", nil)
+		if code := app.Run(context.Background(), []string{"discover", "-debug", "example.test"}); code != 0 {
+			t.Fatalf("exit = %d, want 0 (stderr: %s)", code, stderr.String())
+		}
+		for _, want := range []string{
+			"subdomain discovery finished",
+			"raw_names=9",
+			"subdomains=4",
+			"duplicates=2",
+			"apex=1",
+			"out_of_scope=1",
+			"invalid=1",
+		} {
+			if !strings.Contains(stderr.String(), want) {
+				t.Errorf("debug stderr missing %q:\n%s", want, stderr.String())
+			}
+		}
+	})
+}
+
+func TestCLIDiscoverTakeoverCertSpotterSource(t *testing.T) {
+	w := newTestWorld(t)
+	w.setupCleanDomain(t, "clean.test")
+	w.crtExtra["clean.test"] = func(wr http.ResponseWriter, r *http.Request) {
+		wr.WriteHeader(http.StatusBadGateway)
+	}
+	w.certExtra["clean.test"] = func(wr http.ResponseWriter, r *http.Request) {
+		io.WriteString(wr, `[{"dns_names":["www.clean.test"]}]`)
+	}
+	w.res.cname["www.clean.test"] = ""
+
+	app, stdout, stderr := newCLIApp(t, w, "", nil)
+	code := app.Run(context.Background(), []string{"takeover", "-discover", "-discover-source", "certspotter", "-json", "clean.test"})
+	if code != 0 {
+		t.Fatalf("exit = %d, want 0 (stderr: %s)", code, stderr.String())
+	}
+	doc := decodeReport(t, stdout.String())
+	if len(doc.Results) != 2 || doc.Results[0].Discovery == nil {
+		t.Fatalf("unexpected results: %+v", doc.Results)
+	}
+	if doc.Results[0].Discovery.Source != "certspotter" {
+		t.Errorf("source = %q, want certspotter", doc.Results[0].Discovery.Source)
+	}
+	if doc.Results[1].Domain != "www.clean.test" || doc.Results[1].Takeover == nil {
+		t.Errorf("discovered host not scanned: %+v", doc.Results[1])
+	}
 }
