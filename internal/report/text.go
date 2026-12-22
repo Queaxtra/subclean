@@ -166,6 +166,19 @@ func filterPrefix(findings []finding.Finding, prefix string) []finding.Finding {
 func checkRows(res audit.Result) []tableRow {
 	var rows []tableRow
 
+	// Passive subdomain discovery.
+	if res.Discovery != nil || res.Errors["discover"] != "" {
+		row := tableRow{check: "Discovery"}
+		if msg := res.Errors["discover"]; msg != "" {
+			row.status = "ERROR"
+			row.detail = msg
+		} else {
+			row.status = "PASS"
+			row.detail = fmt.Sprintf("%d subdomain%s via %s", len(res.Discovery.Subdomains), plural(len(res.Discovery.Subdomains)), res.Discovery.Source)
+		}
+		rows = append(rows, row)
+	}
+
 	// Subdomain takeover.
 	if res.Takeover != nil || res.Errors[audit.CheckTakeover] != "" {
 		rows = append(rows, takeoverRow(res))

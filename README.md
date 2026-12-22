@@ -1,7 +1,8 @@
 # subclean
 
 A fast, zero-dependency command-line auditor for domain and DNS security
-hygiene. It checks subdomain takeover exposure, email authentication
+hygiene. It checks subdomain takeover exposure (optionally discovering
+subdomains passively from certificate transparency logs), email authentication
 (SPF/DMARC/DKIM), open AXFR zone transfers and domain registration expiry,
 all in one Go binary with no paid APIs.
 
@@ -37,6 +38,7 @@ subclean example.com                  # full audit
 subclean -f targets.txt -c 50 --json  # batch scan, 50 workers, JSON output
 cat domains.txt | subclean -json      # read targets from stdin
 subclean mailsec -selectors google,k1 example.com
+subclean -discover -f targets.txt     # discover subdomains via crt.sh, scan them for takeover
 ```
 
 | Flag | Default | Description |
@@ -47,6 +49,8 @@ subclean mailsec -selectors google,k1 example.com
 | `--json` | `false` | Machine-readable JSON output. |
 | `-selectors s` | common set | Comma-separated DKIM selectors to probe. |
 | `-expiry-warn d` | `720h` | Flag registrations expiring within this duration. |
+| `-discover` | `false` | Discover subdomains via crt.sh and scan them for takeover (`scan`/`takeover` only). |
+| `-discover-limit n` | `100` | Maximum discovered subdomains scanned per target. |
 | `-debug` | `false` | Structured debug logs on stderr. |
 
 Exit codes: `0` clean, `1` vulnerabilities detected (at least one high or
@@ -59,6 +63,11 @@ or an inconclusive check without a confirmed vulnerability).
   embedded table of 31 cloud providers (Vercel, AWS S3, GitHub Pages, Netlify,
   Heroku, CloudFront, Bitbucket, Ghost and more), confirming unclaimed
   resources with HTTP GET fingerprints.
+- **Passive subdomain discovery:** with `-discover`, queries crt.sh
+  certificate transparency logs for each target, filters and deduplicates
+  in-scope subdomains, and runs a takeover scan on every discovered host that
+  was not already a target. Works with positional targets, `-f` files and
+  stdin lists; raise `-timeout` for slow crt.sh responses.
 - **Email authentication:** parses SPF (syntax, qualifiers, 10-lookup limit),
   validates DMARC policy (`reject`/`quarantine` vs `none`) and probes DKIM
   selectors with key validation (RSA/Ed25519, weak or revoked keys, wildcard

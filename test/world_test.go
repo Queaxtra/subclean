@@ -26,6 +26,7 @@ type testWorld struct {
 	zoneAddr     string // REFUSED responder
 	openZoneAddr string // open AXFR responder
 	rdapExtra    map[string]http.HandlerFunc
+	crtExtra     map[string]http.HandlerFunc
 }
 
 func newTestWorld(t *testing.T) *testWorld {
@@ -33,6 +34,7 @@ func newTestWorld(t *testing.T) *testWorld {
 	w := &testWorld{
 		res:       newMockResolver(),
 		rdapExtra: make(map[string]http.HandlerFunc),
+		crtExtra:  make(map[string]http.HandlerFunc),
 	}
 	vercel := fixture(t, "vercel_404.html")
 	github := fixture(t, "github_pages_404.html")
@@ -43,6 +45,15 @@ func newTestWorld(t *testing.T) *testWorld {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/bootstrap/dns.json", func(wr http.ResponseWriter, r *http.Request) {
 		io.WriteString(wr, strings.ReplaceAll(bootstrap, "__BASE__", srv.URL))
+	})
+	mux.HandleFunc("/crt.sh", func(wr http.ResponseWriter, r *http.Request) {
+		domain := strings.TrimPrefix(r.URL.Query().Get("q"), "%.")
+		if handler, ok := w.crtExtra[domain]; ok {
+			handler(wr, r)
+			return
+		}
+		wr.Header().Set("Content-Type", "application/json")
+		io.WriteString(wr, "[]")
 	})
 	mux.HandleFunc("/rdap/domain/", func(wr http.ResponseWriter, r *http.Request) {
 		name := strings.TrimPrefix(r.URL.Path, "/rdap/domain/")
@@ -127,6 +138,7 @@ func (w *testWorld) auditOptions() audit.Options {
 		Resolver:         w.res,
 		HTTP:             w.client,
 		RDAPBootstrapURL: w.srv.URL + "/bootstrap/dns.json",
+		CRTShURL:         w.srv.URL + "/crt.sh",
 		ZoneDial:         mappedDial(w.dialMap()),
 		Now:              func() time.Time { return worldNow },
 		Timeout:          5 * time.Second,

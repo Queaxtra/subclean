@@ -34,6 +34,7 @@ func newCLIApp(t *testing.T, w *testWorld, stdin string, capturedOpts *audit.Opt
 			opts.Resolver = base.Resolver
 			opts.HTTP = base.HTTP
 			opts.RDAPBootstrapURL = base.RDAPBootstrapURL
+			opts.CRTShURL = base.CRTShURL
 			opts.ZoneDial = base.ZoneDial
 			opts.Now = base.Now
 			return audit.New(opts)

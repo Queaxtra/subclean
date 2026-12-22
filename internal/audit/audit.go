@@ -11,6 +11,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/queaxtra/subclean/internal/discover"
 	"github.com/queaxtra/subclean/internal/domainname"
 	"github.com/queaxtra/subclean/internal/finding"
 	"github.com/queaxtra/subclean/internal/mailsec"
@@ -57,6 +58,14 @@ type Options struct {
 	ZoneDial func(ctx context.Context, network, addr string) (net.Conn, error)
 	// RDAPBootstrapURL overrides the IANA RDAP bootstrap URL.
 	RDAPBootstrapURL string
+	// Discover enables passive subdomain discovery via crt.sh and a takeover
+	// scan of the discovered hostnames.
+	Discover bool
+	// DiscoverLimit caps the number of discovered subdomains scanned. Zero
+	// means no limit.
+	DiscoverLimit int
+	// CRTShURL overrides the crt.sh base URL used for discovery.
+	CRTShURL string
 	// WhoisDial overrides the dialer used for WHOIS port 43 fallback.
 	WhoisDial func(ctx context.Context, network, addr string) (net.Conn, error)
 	// Now overrides the clock used for RDAP expiry assessment (tests set it
@@ -68,14 +77,17 @@ type Options struct {
 
 // Auditor runs the configured checks for domains, concurrently.
 type Auditor struct {
-	checks     []string
-	timeout    time.Duration
-	logger     *slog.Logger
-	takeover   *takeover.Checker
-	mailsec    *mailsec.Checker
-	zonexfr    *zonexfr.Checker
-	rdap       *rdap.Checker
-	rdapActive bool
+	checks        []string
+	timeout       time.Duration
+	logger        *slog.Logger
+	takeover      *takeover.Checker
+	mailsec       *mailsec.Checker
+	zonexfr       *zonexfr.Checker
+	rdap          *rdap.Checker
+	rdapActive    bool
+	discover      bool
+	discoverLimit int
+	discoverer    *discover.Checker
 }
 
 // Result is the aggregated audit outcome for one domain.
@@ -91,6 +103,7 @@ type Result struct {
 	ZoneXFR    *zonexfr.Result     `json:"zonexfr,omitempty"`
 	RDAP       *rdap.Registration  `json:"rdap,omitempty"`
 	Dangling   []rdap.Registration `json:"dangling_domains,omitempty"`
+	Discovery  *discover.Result    `json:"discovery,omitempty"`
 	Errors     map[string]string   `json:"errors,omitempty"`
 	Canceled   bool                `json:"canceled,omitempty"`
 }
@@ -106,10 +119,14 @@ func New(opts Options) *Auditor {
 	if res == nil {
 		res = resolver.New(5 * time.Second)
 	}
+	timeout := opts.Timeout
+	if timeout <= 0 {
+		timeout = defaultTimeout
+	}
 	httpClient := opts.HTTP
 	if httpClient == nil {
 		httpClient = &http.Client{
-			Timeout: 10 * time.Second,
+			Timeout: timeout,
 			CheckRedirect: func(_ *http.Request, via []*http.Request) error {
 				if len(via) >= 5 {
 					return http.ErrUseLastResponse
@@ -117,10 +134,6 @@ func New(opts Options) *Auditor {
 				return nil
 			},
 		}
-	}
-	timeout := opts.Timeout
-	if timeout <= 0 {
-		timeout = defaultTimeout
 	}
 	expiryWarn := opts.ExpiryWarn
 	if expiryWarn <= 0 {
@@ -155,6 +168,13 @@ func New(opts Options) *Auditor {
 			ExpiryWarn:   expiryWarn,
 			Now:          opts.Now,
 			Logger:       logger,
+		},
+		discover:      opts.Discover && slices.Contains(checks, CheckTakeover),
+		discoverLimit: max(opts.DiscoverLimit, 0),
+		discoverer: &discover.Checker{
+			HTTP:    httpClient,
+			BaseURL: opts.CRTShURL,
+			Logger:  logger,
 		},
 	}
 	a.rdapActive = slices.Contains(checks, CheckRDAP)
@@ -253,6 +273,21 @@ func (a *Auditor) Audit(ctx context.Context, domain string) Result {
 			recordErr(CheckRDAP, err)
 		})
 	}
+	if a.discover {
+		wg.Go(func() {
+			r, err := a.discoverer.Discover(tctx, domain)
+			if err != nil {
+				recordErr("discover", err)
+				return
+			}
+			if a.discoverLimit > 0 && len(r.Subdomains) > a.discoverLimit {
+				r.Subdomains = r.Subdomains[:a.discoverLimit]
+			}
+			mu.Lock()
+			res.Discovery = r
+			mu.Unlock()
+		})
+	}
 	wg.Wait()
 
 	// The RDAP auditor also inspects dangling CNAME destination domains once
@@ -332,8 +367,43 @@ func collectFindings(res *Result) []finding.Finding {
 
 // AuditAll scans domains using a fixed-size worker pool and returns results in
 // input order. Jobs not started before ctx is canceled are returned with
-// Canceled=true.
+// Canceled=true. When discovery is enabled, subdomains found via crt.sh that
+// were not already targets are appended and scanned for takeover only.
 func (a *Auditor) AuditAll(ctx context.Context, domains []string, concurrency int) []Result {
+	results := a.auditAll(ctx, domains, concurrency)
+	if !a.discover {
+		return results
+	}
+
+	seen := make(map[string]bool, len(domains))
+	for _, domain := range domains {
+		seen[domain] = true
+	}
+	var extra []string
+	for _, res := range results {
+		if res.Discovery == nil {
+			continue
+		}
+		for _, host := range res.Discovery.Subdomains {
+			if seen[host] {
+				continue
+			}
+			seen[host] = true
+			extra = append(extra, host)
+		}
+	}
+	if len(extra) == 0 {
+		return results
+	}
+
+	sub := *a
+	sub.checks = []string{CheckTakeover}
+	sub.discover = false
+	sub.rdapActive = false
+	return append(results, sub.auditAll(ctx, extra, concurrency)...)
+}
+
+func (a *Auditor) auditAll(ctx context.Context, domains []string, concurrency int) []Result {
 	if concurrency < 1 {
 		concurrency = 1
 	}

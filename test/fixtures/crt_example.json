@@ -1,0 +1,23 @@
+[
+  {
+    "name_value": "example.test\nwww.example.test"
+  },
+  {
+    "name_value": "*.www.example.test"
+  },
+  {
+    "name_value": "api.example.test\napi.example.test"
+  },
+  {
+    "name_value": "evil-example.test"
+  },
+  {
+    "common_name": "cdn.example.test"
+  },
+  {
+    "name_value": "*.dev.example.test"
+  },
+  {
+    "name_value": "bad host.example.test"
+  }
+]

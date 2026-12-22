@@ -122,13 +122,15 @@ func (a *App) runCommand(ctx context.Context, command string, args []string) int
 	fs.Usage = func() {}
 
 	var (
-		file        string
-		concurrency int
-		timeout     time.Duration
-		jsonOut     bool
-		selectors   string
-		expiryWarn  time.Duration
-		debug       bool
+		file          string
+		concurrency   int
+		timeout       time.Duration
+		jsonOut       bool
+		selectors     string
+		expiryWarn    time.Duration
+		debug         bool
+		discover      bool
+		discoverLimit int
 	)
 	fs.StringVar(&file, "f", "", "read targets from file ('-' for stdin)")
 	fs.IntVar(&concurrency, "c", 25, "maximum concurrent target scans")
@@ -137,6 +139,8 @@ func (a *App) runCommand(ctx context.Context, command string, args []string) int
 	fs.StringVar(&selectors, "selectors", "", "comma-separated DKIM selectors to probe")
 	fs.DurationVar(&expiryWarn, "expiry-warn", 720*time.Hour, "warn when a domain expires within this duration")
 	fs.BoolVar(&debug, "debug", false, "write structured debug logs to stderr")
+	fs.BoolVar(&discover, "discover", false, "discover subdomains via crt.sh and scan them for takeover")
+	fs.IntVar(&discoverLimit, "discover-limit", 100, "maximum discovered subdomains to scan per target")
 
 	if err := fs.Parse(reorderArgs(args)); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
@@ -156,6 +160,12 @@ func (a *App) runCommand(ctx context.Context, command string, args []string) int
 		return ExitError
 	case expiryWarn <= 0:
 		fmt.Fprintln(a.Stderr, "subclean: -expiry-warn must be positive")
+		return ExitError
+	case discoverLimit < 1:
+		fmt.Fprintln(a.Stderr, "subclean: -discover-limit must be at least 1")
+		return ExitError
+	case discover && command != "scan" && command != "takeover":
+		fmt.Fprintln(a.Stderr, "subclean: -discover is only supported with scan and takeover")
 		return ExitError
 	}
 
@@ -177,6 +187,8 @@ func (a *App) runCommand(ctx context.Context, command string, args []string) int
 		ExpiryWarn:    expiryWarn,
 		DKIMSelectors: parseSelectors(selectors),
 		Logger:        logger,
+		Discover:      discover,
+		DiscoverLimit: discoverLimit,
 	}
 	buildAuditor := a.NewAuditor
 	if buildAuditor == nil {
@@ -218,11 +230,12 @@ func (a *App) runCommand(ctx context.Context, command string, args []string) int
 // valueFlags are the flags that consume a separate value argument; they must
 // stay paired with their value when arguments are reordered.
 var valueFlags = map[string]bool{
-	"f":           true,
-	"c":           true,
-	"timeout":     true,
-	"selectors":   true,
-	"expiry-warn": true,
+	"f":              true,
+	"c":              true,
+	"timeout":        true,
+	"selectors":      true,
+	"expiry-warn":    true,
+	"discover-limit": true,
 }
 
 // reorderArgs moves flag arguments ahead of positional target domains so
@@ -434,6 +447,9 @@ Flags:
   -json          Emit machine-readable JSON
   -selectors s   Comma-separated DKIM selectors to probe (default: common set)
   -expiry-warn d Warn when a registration expires within d (default 720h)
+  -discover      Discover subdomains via crt.sh and scan them for takeover
+  -discover-limit n
+                 Maximum discovered subdomains to scan per target (default 100)
   -debug         Write structured debug logs to stderr
 
 Exit codes:
